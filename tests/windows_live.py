@@ -73,6 +73,85 @@ class App:
         return did
 
 
+def voice_checks(updraft):
+    """Windows' own voices speak to Updraft, through everything but the microphone itself."""
+    import wave
+
+    import numpy as np
+
+    from updraft import voice
+    began = time.time()
+    folder = voice.ensure_model(print)
+    size = sum(f.stat().st_size for f in folder.iterdir()) / 1e6
+    print(f"speech model: {time.time() - began:.0f}s, {size:.0f} MB on disk")
+    heard = []
+    engine = updraft.engine
+
+    def phrase(text):
+        heard.append(text)
+        engine.phrase(text)
+    ears = voice.Recognizer(folder, engine.heard, phrase)
+
+    def speak(text, name):
+        file = work / "say.wav"
+        subprocess.run(["powershell", "-NoProfile", "-Command", f"""Add-Type -AssemblyName System.Speech
+$v = New-Object System.Speech.Synthesis.SpeechSynthesizer; $v.SelectVoice('{name}')
+$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono')
+$v.SetOutputToWaveFile('{file}', $f); $v.Speak('{text}'); $v.Dispose()"""], check=True)
+        with wave.open(str(file)) as w:
+            sound = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+        sound = np.concatenate([np.zeros(8000, np.float32), sound, np.zeros(16000, np.float32)])
+        for i in range(0, len(sound), 800):
+            ears.feed(sound[i:i + 800])
+            time.sleep(0.05)
+    names = subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; "
+                            "(New-Object System.Speech.Synthesis.SpeechSynthesizer).GetInstalledVoices() | % { $_.VoiceInfo.Name }"],
+                           capture_output=True, text=True).stdout.split("\n")
+    names = [n.strip() for n in names if n.strip()]
+    print("voices:", names)
+    for name in names[:2]:
+        windows.switch_to("Target")
+        time.sleep(1)
+        updraft.events.clear()
+        speak("Open Calculator.", name)
+        time.sleep(4)
+        check(f"opens a program by voice ({name})", "calc" in windows.front()[1].lower(), heard[-1:])
+        speak("Press clear.", name)
+        time.sleep(2)
+        speak("Close this window.", name)
+        time.sleep(7)
+        check(f"closes it by voice ({name})", "calc" not in windows.front()[1].lower(), heard[-2:])
+    windows.switch_to("Target")
+    time.sleep(1)
+    updraft.events.clear()
+    speak("Press send.", names[-1])
+    time.sleep(1)
+    asked = "review" in [k for k, _ in updraft.events]
+    engine.asking_since = time.monotonic() if asked else 0      # the bar does this
+    time.sleep(1)
+    speak("No.", names[-1])
+    time.sleep(1)
+    engine.asking_since = 0
+    check("asks before sending, and takes no for an answer", asked and "review_over" in [k for k, _ in updraft.events], heard[-2:])
+    updraft.events.clear()
+    speak("Stop.", names[-1])
+    check("stops by voice", "stopped" in [k for k, _ in updraft.events], heard[-1:])
+
+    os.environ["UPDRAFT_VOICE_FILE"] = str(work / "reply.wav")
+    speaker = voice.Speaker()
+    speaker.say("Calculator is open.")
+    time.sleep(6)
+    speaker.close()
+    time.sleep(1.5)
+    reply = work / "reply.wav"
+    check("speaks replies", reply.exists() and reply.stat().st_size > 20000, reply.stat().st_size if reply.exists() else "no file")
+    try:
+        voice.Mic(16000, lambda b: None).close()
+        print("microphone: opened")
+    except voice.VoiceError as e:
+        print("microphone:", e)
+
+
 def main():
     print("windows:", windows.windows())
     print("cores:", windows.physical_cores(), "memory:", round(models.total_memory(), 1))
@@ -163,6 +242,7 @@ def main():
         time.sleep(4)
         shot("8-link")
         check("follows a link", "iana.org/domains" in look("after the link").text.lower())
+        voice_checks(updraft)
         updraft.engine.quit()
     finally:
         server.stop()

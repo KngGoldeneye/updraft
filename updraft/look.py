@@ -199,6 +199,10 @@ class Button(QAbstractButton):
                 p.drawLine(QPointF(-7.5, y), QPointF(7.5, y))
                 p.setBrush(ink)
                 p.drawEllipse(QPointF(knob, y), 2.4, 2.4)
+        elif self.icon_name == "speaker":
+            p.drawPolygon(QPolygonF([QPointF(-8, -3), QPointF(-4.5, -3), QPointF(0, -7), QPointF(0, 7), QPointF(-4.5, 3), QPointF(-8, 3)]))
+            for r in (4, 8):
+                p.drawArc(QRectF(1 - r, -r, 2 * r, 2 * r), -50 * 16, 100 * 16)
         elif self.icon_name == "mic":
             p.drawRoundedRect(QRectF(-3.2, -8.5, 6.4, 11), 3.2, 3.2)
             arc = QPainterPath(QPointF(-6.5, -1))

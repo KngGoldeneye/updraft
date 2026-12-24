@@ -2,6 +2,7 @@ Updraft is MIT licensed (LICENSE.txt). This installation also contains:
 
 llama.cpp and ggml   MIT License. Copyright (c) 2023-2026 The ggml authors
                      https://github.com/ggml-org/llama.cpp
+Silero VAD           MIT License. Copyright (c) 2020-present Silero Team (updraft\assets\silero_vad.onnx)
 LLVM OpenMP          Apache License 2.0 with LLVM exceptions (engine\LICENSE-LLVM-OpenMP)
 Python               PSF License (python\LICENSE.txt)
 Qt and PySide6       LGPL v3. Source: https://download.qt.io and https://code.qt.io
@@ -14,7 +15,8 @@ Other Python packages: see the licences in python\Lib\site-packages\*.dist-info
 Downloaded only if you choose them:
 Qwen3.5 2B and 4B     Apache License 2.0, by the Qwen team, Alibaba Cloud. Compressed versions by Unsloth,
                      https://huggingface.co/unsloth
-Speech model         Apache License 2.0, by the k2-fsa / icefall project (only if voice is used)
+Speech recognition   Kroko ASR community model by Banafo, CC BY-SA. https://huggingface.co/Banafo/Kroko-ASR
+                     (only if you turn on the microphone)
 
 The MIT License, for llama.cpp and ggml:
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated

@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+import time
 
 from .config import Config
 from .control import Guard, Hands
 from .screen import Screen
 
 
+QUIET_FOR = 180           # seconds without a word before the microphone turns itself off
 CHANGE_MODEL = 77        # run_ui's answer when the user wants the model picker
 
 
@@ -23,6 +25,9 @@ class Engine:
         self.guard = Guard(self.stop, on_hotkey, cfg.hotkey)
         self.mic = None
         self.session = None
+        from .voice import Speaker
+        self.speaker, self.talk_back = Speaker(), False
+        self.heard_at = self.stopped_at = self.asking_since = 0.0
 
     def start(self):
         self.screen.start()
@@ -63,18 +68,43 @@ class Engine:
         rec = voice.Recognizer(voice.ensure_model(lambda t: self.emit("caption", text=t)), self.heard, self.phrase)
         self.mic = voice.Mic(16000, lambda pcm: rec.feed(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768))
 
+    # --- what the recogniser hears, on the microphone's thread
     def heard(self, text: str):
-        from .voice import STOP
-        if STOP.match(text):
-            self.stop()          # do not wait for the pause at the end of the phrase
-        else:
+        """Words so far, while the user is still talking."""
+        from .voice import STOP, plain
+        self.heard_at = time.monotonic()
+        if STOP.match(plain(text)):
+            self._voice_stop()              # do not wait for the pause at the end of the phrase
+        elif not self.speaker.speaking:     # otherwise it is probably hearing itself
             self.emit("partial", text=text)
 
     def phrase(self, text: str):
-        from .voice import STOP
-        if not STOP.match(text):
+        from .voice import FILLER, NO, STOP, YES, plain, tidy
+        words = plain(text)
+        self.heard_at = time.monotonic()
+        if STOP.match(words):
+            self._voice_stop()
+        elif self.asking_since:
+            # Only an answer given after the question was on screen counts.
+            if self.heard_at - self.asking_since > 0.8 and (YES.match(words) or NO.match(words)):
+                self.answer(bool(YES.match(words)))
+                self.speaker.hush()
+        elif self.speaker.speaking:
+            pass
+        elif words and not FILLER.match(words) and not YES.match(words) and not NO.match(words):
             self.emit("partial", text=text)
-            self.submit(text)
+            self.submit(tidy(text))
+
+    def _voice_stop(self):
+        now = time.monotonic()
+        if now - self.stopped_at > 1.5:     # the same "stop" arrives twice: as it is said, and at the pause
+            self.stopped_at = now
+            self.speaker.hush()
+            self.stop(keep_listening=True)
+
+    def reply(self, text: str):
+        if self.talk_back and self.mic and self.mic.on:
+            self.speaker.say("Done." if text.startswith("Done:") else text)
 
     def _call(self, method, *args):
         self.loop.call_soon_threadsafe(getattr(self.session, method), *args)
@@ -85,13 +115,22 @@ class Engine:
     def answer(self, allow: bool):
         self._call("answer", allow)
 
-    def stop(self):
+    def stop(self, keep_listening=False):
+        self.speaker.hush()
         if self.session:
+            self.keep_listening = keep_listening
             self._call("stop")
 
     def listen(self, on: bool):
+        if on and self.talk_back:
+            threading.Thread(target=self.speaker.warm, daemon=True).start()
+        if not on:
+            self.speaker.hush()
         if self.mic:
             self.mic.on = on
+            self.heard_at = time.monotonic()
+            if on:
+                self.emit("listening")
         elif on:
             threading.Thread(target=self._first_listen, daemon=True).start()
 
@@ -100,7 +139,8 @@ class Engine:
         try:
             self._start_voice()
             self.mic.on = True
-            self.emit("hearing")
+            self.heard_at = time.monotonic()
+            self.emit("listening")
         except Exception as e:
             self.emit("no_voice", text=str(e))
 
@@ -115,12 +155,14 @@ class Engine:
         self.screen.stop()
         if self.mic:
             self.mic.close()
+        self.speaker.close()
 
 
 def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> int:
-    from PySide6.QtCore import QRectF
+    from PySide6.QtCore import QRectF, QTimer
     from PySide6.QtWidgets import QApplication
 
+    from . import models
     from .ui import Bar, Bus, Overlay, can_overlay, screen_for
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -156,15 +198,23 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
         if overlay:
             overlay.say(text)
 
+    engine.talk_back = engine.speaker.available() and bool(models.settings().get("speak", True))
+    bar.speak_btn.setChecked(engine.talk_back)
+    bar.can_speak = engine.speaker.available()
+
     def on_event(kind, d):
         a = d.get("action")
+        if kind in ("say", "error"):
+            engine.reply(a.text if a else d["text"])
         if kind == "busy":
             bar.set_busy(True)
             bar.status("Looking at your screen…")
         elif kind == "idle":
             bar.set_busy(False)
         elif kind == "stopped":
-            bar.mic_btn.setChecked(False)
+            engine.asking_since = 0.0
+            if not getattr(engine, "keep_listening", False):
+                bar.mic_btn.setChecked(False)
             bar.end_review()
             bar.set_busy(False)
             if overlay:
@@ -183,8 +233,8 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
             caption(d["text"])
         elif kind == "partial":
             bar.status("“" + d["text"][-70:] + "”", "listen")
-        elif kind == "hearing":
-            bar.status("Listening…", "listen")
+        elif kind in ("hearing", "listening"):
+            bar.status("Listening. Say what you want, or “stop”.", "listen")
         elif kind == "yield":
             bar.status("You have the mouse. I’ll wait.", "wait")
         elif kind == "no_voice":
@@ -194,7 +244,10 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
             overlay.draw(a)
         elif kind == "review":
             bar.ask(a.brief(), d["why"], d["seconds"])
+            engine.reply(f"{a.brief()}. Is that all right?")       # without the words that would answer it
+            engine.asking_since = time.monotonic()
         elif kind == "review_over":
+            engine.asking_since = 0.0
             bar.end_review()
         elif kind == "release_focus":
             bar.release_focus()
@@ -202,11 +255,13 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
             if bar.busy or bar.mic_btn.isChecked():
                 engine.stop()
             else:
+                from .voice import have_model
                 bar.raise_()
-                bar.activateWindow()
-                bar.entry.setFocus()
-                if engine.mic:
-                    bar.mic_btn.setChecked(True)
+                if bar.has_mic and (engine.mic or have_model()):
+                    bar.mic_btn.setChecked(True)        # and leave the keyboard with the app in use
+                else:
+                    bar.activateWindow()
+                    bar.entry.setFocus()
 
     bus.event.connect(on_event)
     bar.submitted.connect(engine.submit)
@@ -226,10 +281,28 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
                 bar.mic_btn.setChecked(True)
                 bar.mic_btn.blockSignals(False)
                 engine.listen(True)
-        bar.confirm("Download speech recognition?", "310 MB, once. It understands English and runs on this computer, "
+        bar.confirm("Download speech recognition?", "57 MB, once. It understands English and runs on this computer, "
                     "so your voice stays here.", "Not now", "Download", answer)
 
     bar.mic.connect(listen)
+
+    def speak(on):
+        engine.talk_back = on
+        models.remember(speak=on)
+        if on:
+            threading.Thread(target=engine.speaker.warm, daemon=True).start()
+        else:
+            engine.speaker.hush()
+
+    bar.speak_btn.toggled.connect(speak)
+
+    def quiet():
+        if engine.mic and engine.mic.on and not bar.busy and time.monotonic() - engine.heard_at > QUIET_FOR:
+            bar.mic_btn.setChecked(False)
+            bar.status("I stopped listening, as it was quiet. What next?")
+
+    hush = QTimer(bar, interval=5000, timeout=quiet)
+    hush.start()
     bar.models.connect(lambda: app.exit(CHANGE_MODEL))
     bar.moved.connect(mask)
     bar.show()

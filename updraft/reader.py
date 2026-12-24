@@ -7,6 +7,7 @@ look at a picture, and it points at things by name, so it cannot miss them.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 TYPES_IN = {"edit", "document", "combobox", "spinner", "cell"}
 ACTS_ON = {"button", "edit", "link", "checkbox", "radio", "tab", "menuitem", "listitem", "treeitem",
@@ -61,14 +62,27 @@ def _belongs_to(e: Element, everything: list[Element]) -> str:
 
 
 def find(page: Page, name: str, exact=False) -> str | None:
-    """The one label meant by `name`, if there is exactly one."""
-    want = " ".join(name.lower().split())
-    tests = [lambda n: n == want, lambda n: bool(want) and (n.startswith(want) or want.startswith(n))]
-    for test in tests[:1 if exact else 2]:
-        hits = [label for label in page.items if test(label.lower())]
+    """The one label meant by `name`, if there is exactly one. `exact` forgives only spacing,
+    punctuation and the odd misheard letter; otherwise the start of a name will do."""
+    want = _squash(name)
+    if not want:
+        return None
+    tests = [lambda n: n == want]
+    if not exact:
+        tests.append(lambda n: bool(n) and (n.startswith(want) or want.startswith(n)))
+    if len(want) > 4:
+        tests.append(lambda n: SequenceMatcher(None, n, want).ratio() > 0.85)
+    for test in tests:
+        hits = [label for label in page.items if test(_squash(label))]
         if len(hits) == 1:
             return hits[0]
+        if hits:
+            return None
     return None
+
+
+def _squash(text: str) -> str:
+    return "".join(c for c in text.lower() if c.isalnum())
 
 
 def lay_out(title: str, elements: list[Element], others: list[str] = ()) -> Page:

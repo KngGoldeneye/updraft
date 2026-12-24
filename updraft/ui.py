@@ -214,6 +214,10 @@ class Bar(QWidget):
         self.mic_btn = self._button("", None, kind="bare", icon="mic", tip="Listen")
         self.mic_btn.setCheckable(True)
         self.mic_btn.setVisible(has_mic)
+        self.has_mic, self.can_speak = has_mic, False
+        self.speak_btn = self._button("", None, kind="bare", icon="speaker", tip="Read replies aloud")
+        self.speak_btn.setCheckable(True)
+        self.speak_btn.hide()           # it only matters while listening
         self.mic_btn.toggled.connect(self._mic)
         self.models_btn = self._button("", self.models.emit, kind="bare", icon="models", tip="Change the AI model", color=DUSK)
         self.models_btn.setVisible(can_change_model)
@@ -221,7 +225,7 @@ class Bar(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        for item in (self.ribbon, self.entry, self.mic_btn, self.go, self.stop_btn, self.models_btn, close):
+        for item in (self.ribbon, self.entry, self.speak_btn, self.mic_btn, self.go, self.stop_btn, self.models_btn, close):
             row.addWidget(item)
 
         self.review = QWidget()
@@ -291,8 +295,9 @@ class Bar(QWidget):
         tip = "Stop listening" if on else "Listen"
         self.mic_btn.setToolTip(tip)
         self.mic_btn.setAccessibleName(tip)
+        self.speak_btn.setVisible(on and self.can_speak)
         if not self.busy:
-            self.status("Listening. Say what you want." if on else self.PROMPT, "listen" if on else "idle")
+            self.status("Getting ready to listen…" if on else self.PROMPT, "listen" if on else "idle")
         self.mic.emit(on)
 
     def _submit(self):

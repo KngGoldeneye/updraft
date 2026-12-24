@@ -99,13 +99,22 @@ def suggested() -> Model:
 
 # --- the choice
 
-def chosen() -> Model | None:
+def settings() -> dict:
     try:
-        return MODELS.get(json.loads((data_dir() / "settings.json").read_text("utf-8")).get("model"))
-    except (OSError, ValueError, AttributeError):
-        return None
+        found = json.loads((data_dir() / "settings.json").read_text("utf-8"))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def remember(**changes):
+    data_dir().mkdir(parents=True, exist_ok=True)
+    (data_dir() / "settings.json").write_text(json.dumps({**settings(), **changes}), "utf-8")
+
+
+def chosen() -> Model | None:
+    return MODELS.get(settings().get("model"))
 
 
 def choose(model: Model):
-    data_dir().mkdir(parents=True, exist_ok=True)
-    (data_dir() / "settings.json").write_text(json.dumps({"model": model.key}), "utf-8")
+    remember(model=model.key)
