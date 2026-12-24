@@ -18,6 +18,8 @@ Windows 10 (1809) or later and no administrator rights. Nothing else needs insta
 
 Updraft then asks which free AI model you want, and downloads only that one:
 
+<img src="docs/picker.png" alt="The model picker, offering Quick and Careful" width="420">
+
 | Model | Download | Memory | Right first step | Time per step |
 | --- | --- | --- | --- | --- |
 | **Quick** (Qwen3.5 2B) | 1.3 GB | about 3 GB | 16 of 20 | 1.4 s |
