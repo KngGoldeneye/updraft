@@ -44,6 +44,13 @@ def window(title="Updraft"):
     return next((h for h, t in windows.windows() if t == title), 0)
 
 
+def names():
+    try:
+        return [e.name for e in windows.Reader().window(window())] if window() else []
+    except OSError:
+        return []           # it closed as we looked
+
+
 def click(label, hwnd):
     e = next(e for e in windows.Reader().window(hwnd) if label.lower() in e.name.lower())
     mouse.Controller().position = tuple(map(int, e.center))
@@ -68,7 +75,7 @@ def main():
     shot("2-downloading")
     check("downloads the model", wait(lambda: (home / "models" / "quick.gguf").exists(), 120))
     check("only the chosen model", [p.name for p in (home / "models").iterdir()] == ["quick.gguf"])
-    check("shows the bar", wait(lambda: any(e.name == "Request" for e in windows.Reader().window(window() or windows.user32.GetForegroundWindow())), 60))
+    check("shows the bar", wait(lambda: "Request" in names(), 60))
     time.sleep(6)
     shot("3-ready")
     subprocess.Popen(["notepad.exe"])
@@ -94,9 +101,9 @@ def main():
     click("change the ai model", window())
     time.sleep(5)
     shot("6-switch")
-    check("can go back to the picker", any("download and start" in e.name.lower() or e.name == "Start" for e in windows.Reader().window(window())))
+    check("can go back to the picker", "Start" in names())
     windows.user32.PostMessageW(window(), 0x10, 0, 0)       # close the picker: back to the bar
-    check("closing it goes back to the bar", wait(lambda: any(e.name == "Request" for e in windows.Reader().window(window())) if window() else False, 60))
+    check("closing it goes back to the bar", wait(lambda: "Request" in names(), 60))
     click("quit", window())
     check("quits with its engine", wait(lambda: "llama-server" not in subprocess.run(["tasklist"], capture_output=True, text=True).stdout, 15))
     print("settings:", json.loads((home / "settings.json").read_text()))
