@@ -1,0 +1,245 @@
+"""Wires the screen, hands, model, voice and UI together."""
+from __future__ import annotations
+
+import asyncio
+import sys
+import threading
+
+from .config import Config
+from .control import Guard, Hands
+from .screen import Screen
+
+
+class Engine:
+    """Runs the session on its own event loop thread. Public methods are safe from any thread."""
+
+    def __init__(self, cfg: Config, emit, on_hotkey=None):
+        self.cfg, self.emit = cfg, emit
+        self.loop = asyncio.new_event_loop()
+        self.screen = Screen(cfg.monitor, cfg.fps, cfg.max_side)
+        self.guard = Guard(self.stop, on_hotkey, cfg.hotkey)
+        self.mic = None
+        self.session = None
+
+    def start(self):
+        self.screen.start()
+        self.guard.start()
+        hands = Hands(self.screen, self.guard, self.cfg.cursor)
+        if self.cfg.protocol == "realtime":
+            from .realtime import RATE, RealtimeSession
+            player = None
+            if self.cfg.speak:
+                from .voice import Player
+                player = Player(RATE)
+            self.session = RealtimeSession(self.cfg, self.screen, hands, self.emit, player)
+        else:
+            from .session import Session
+            self.session = Session(self.cfg, self.screen, hands, self.emit)
+        if self.cfg.voice:
+            self._start_voice()
+        threading.Thread(target=self._run, name="agent", daemon=True).start()
+        return self
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        try:
+            self.loop.run_until_complete(self.session.run())
+        except RuntimeError:
+            pass        # loop stopped by quit()
+
+    def _start_voice(self):
+        from . import voice
+        if self.cfg.protocol == "realtime":
+            self.mic = voice.Mic(24000, lambda pcm: self._call("audio", pcm))
+            return
+        import numpy as np
+        rec = voice.Recognizer(voice.ensure_model(lambda t: self.emit("caption", text=t)), self.heard, self.phrase)
+        self.mic = voice.Mic(16000, lambda pcm: rec.feed(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768))
+
+    def heard(self, text: str):
+        from .voice import STOP
+        if STOP.match(text):
+            self.stop()          # do not wait for the pause at the end of the phrase
+        else:
+            self.emit("partial", text=text)
+
+    def phrase(self, text: str):
+        from .voice import STOP
+        if not STOP.match(text):
+            self.emit("partial", text=text)
+            self.submit(text)
+
+    def _call(self, method, *args):
+        self.loop.call_soon_threadsafe(getattr(self.session, method), *args)
+
+    def submit(self, text: str):
+        self._call("submit", text)
+
+    def answer(self, allow: bool):
+        self._call("answer", allow)
+
+    def stop(self):
+        if self.session:
+            self._call("stop")
+
+    def listen(self, on: bool):
+        if self.mic:
+            self.mic.on = on
+
+    def quit(self):
+        self.listen(False)
+        self.stop()
+        self.guard.stop()
+        self.screen.stop()
+
+
+def run_ui(cfg: Config, request: str = "") -> int:
+    from PySide6.QtCore import QRectF
+    from PySide6.QtWidgets import QApplication
+
+    from .ui import Bar, Bus, Overlay, can_overlay, screen_for
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setApplicationName("Updraft")
+    bus = Bus()
+    engine = Engine(cfg, lambda kind, **d: bus.event.emit(kind, d), lambda: bus.event.emit("hotkey", {}))
+    engine.start()
+    where = screen_for(engine.screen.monitor)
+    layered = can_overlay()
+    bar = Bar(where, bool(engine.mic), layered)
+    overlay = Overlay(where) if layered else None
+    if overlay:
+        overlay.show()
+    else:
+        print("updraft: no compositor is running, so drawings are off and captions show in the bar.", file=sys.stderr)
+
+    focused = threading.Event()
+    app.focusChanged.connect(lambda _, now: focused.set() if now else focused.clear())
+    engine.session.runner.bar_focused = focused.is_set
+
+    def mask():
+        g, b = where.geometry(), bar.body().toRect().translated(bar.pos())
+        engine.screen.mask = tuple((v - o) / s for v, o, s in (
+            (b.left() - 2, g.x(), g.width()), (b.top() - 2, g.y(), g.height()),
+            (b.right() + 2, g.x(), g.width()), (b.bottom() + 2, g.y(), g.height())))
+
+        if overlay:
+            overlay.avoid = QRectF(b.translated(-g.topLeft()))
+            overlay.update()
+
+    def caption(text):
+        bar.status(text)
+        if overlay:
+            overlay.say(text)
+
+    def on_event(kind, d):
+        a = d.get("action")
+        if kind == "busy":
+            bar.set_busy(True)
+            bar.status("Looking at your screen…")
+        elif kind == "idle":
+            bar.set_busy(False)
+        elif kind == "stopped":
+            bar.mic_btn.setChecked(False)
+            bar.end_review()
+            bar.set_busy(False)
+            if overlay:
+                overlay.clear()
+            bar.status("Stopped. What next?")
+        elif kind == "act":
+            text = a.brief()
+            bar.status("Practice run: would " + text if cfg.dry_run else text[0].upper() + text[1:], "work")
+        elif kind == "say":
+            if a.text:
+                caption(a.text)
+        elif kind == "error":
+            bar.set_busy(False)
+            caption(d["text"])
+        elif kind == "caption":
+            caption(d["text"])
+        elif kind == "partial":
+            bar.status("“" + d["text"][-70:] + "”", "listen")
+        elif kind == "hearing":
+            bar.status("Listening…", "listen")
+        elif kind == "yield":
+            bar.status("You have the mouse. I’ll wait.", "wait")
+        elif kind == "draw" and overlay:
+            overlay.draw(a)
+        elif kind == "review":
+            bar.ask(a.brief(), d["why"], d["seconds"])
+        elif kind == "review_over":
+            bar.end_review()
+        elif kind == "release_focus":
+            bar.release_focus()
+        elif kind == "hotkey":
+            if bar.busy or bar.mic_btn.isChecked():
+                engine.stop()
+            else:
+                bar.raise_()
+                bar.activateWindow()
+                bar.entry.setFocus()
+                if engine.mic:
+                    bar.mic_btn.setChecked(True)
+
+    bus.event.connect(on_event)
+    bar.submitted.connect(engine.submit)
+    bar.answered.connect(engine.answer)
+    bar.stop.connect(engine.stop)
+    bar.mic.connect(engine.listen)
+    bar.moved.connect(mask)
+    bar.show()
+    mask()
+    app.setQuitOnLastWindowClosed(False)
+    bar.closeEvent = lambda e: app.quit()
+    if request:
+        engine.submit(request)
+    code = app.exec()
+    engine.quit()
+    return code
+
+
+def run_terminal(cfg: Config, request: str) -> int:
+    """One request, no windows. Reviews are answered at the prompt."""
+    over = threading.Event()
+    failed = []
+    engine = None
+
+    def emit(kind, **d):
+        a = d.get("action")
+        if kind == "act":
+            print("·", a.brief(), flush=True)
+        elif kind == "say" and a.text:
+            print(">", a.text, flush=True)
+        elif kind in ("caption", "error"):
+            print(">" if kind == "caption" else "error:", d["text"], flush=True)
+            if kind == "error":
+                failed.append(d["text"])
+                over.set()
+        elif kind == "yield":
+            print("· paused: you are using the computer", flush=True)
+        elif kind == "stopped":
+            print("· stopped", flush=True)
+            over.set()
+        elif kind == "idle" and started.is_set():
+            over.set()
+        elif kind == "busy":
+            started.set()
+        elif kind == "review":
+            def ask():
+                try:
+                    said = input(f"? {a.brief()}: {d['why']}. Allow? [y/N] ")
+                except EOFError:
+                    said = ""
+                engine.answer(said.strip().lower() in ("y", "yes"))
+            threading.Thread(target=ask, daemon=True).start()
+
+    started = threading.Event()
+    engine = Engine(cfg, emit).start()
+    engine.submit(request)
+    try:
+        while not over.wait(0.2):
+            pass
+    except KeyboardInterrupt:
+        failed.append("interrupted")
+    engine.quit()
+    return 1 if failed else 0

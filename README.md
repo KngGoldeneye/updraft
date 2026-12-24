@@ -1,1 +1,162 @@
-# updraft
+# Updraft
+
+Talk or type, and watch it happen. Updraft is an open-source, real-time computer-use agent in the spirit of
+[OpenAI Skydive](https://openai.com/index/meet-skydive/). It works with OpenAI models or any vision model behind an
+OpenAI-compatible API, including one running on your own machine.
+
+It is an independent project, not affiliated with OpenAI.
+
+![Updraft asking before it presses Send](docs/screenshot.png)
+
+> **Status: early.** Tested end to end on Linux with a free Qwen3-VL model. The Windows version is tested under Wine, not
+> yet on a real Windows PC. The OpenAI backends have only been tested against stand-in servers.
+
+## Windows: one click
+
+Download [`Updraft-Setup.exe`](https://github.com/KngGoldeneye/updraft/releases/latest) and run it. It needs 64-bit Windows 10 (1809) or later, about 5 GB of free disk space and 8 GB of memory; no
+administrator rights. It installs Updraft for you alone, then opens it. The first start downloads the free AI model
+(3.4 GB) and can carry on if interrupted. Nothing else needs installing, not even Python or Ollama.
+
+The installer is not code-signed, so Windows may say "Windows protected your PC". To go ahead, choose **More info**, then
+**Run anyway**. Only do this if you trust where you got the file.
+
+Uninstall from Windows Settings; that removes the model too. Logs are in `%LOCALAPPDATA%\Updraft`; they do not contain
+your requests or screen.
+
+To build the installer yourself, on Linux: `packaging/windows/build.sh`.
+
+## Linux, or from source
+
+No account, key or payment. The AI model runs on your own computer, and your screen never leaves it.
+
+1. Install [Ollama](https://ollama.com/download) and Python 3.11 or later.
+2. Download the model, about 3.4 GB:
+
+   ```bash
+   ollama pull qwen3-vl:4b-instruct
+   ```
+
+3. Get Updraft and install it:
+
+   ```bash
+   git clone https://github.com/KngGoldeneye/updraft && cd updraft
+   pip install ".[voice]"
+   ```
+
+4. Open it, then type what you want:
+
+   ```bash
+   updraft
+   ```
+
+Add `--voice` to talk instead. `updraft --doctor` checks your setup.
+
+**Speed depends on your computer.** With no graphics card (4 processor cores), the default model took about 30 to 40
+seconds for each step, so a two-step task took about three minutes. A graphics card should be much faster; that has not
+been measured.
+
+| Model | Good for |
+| --- | --- |
+| `qwen3-vl:2b-instruct` | slower computers. About a third quicker, but it makes noticeably more mistakes |
+| `qwen3-vl:4b-instruct` | the default |
+| `qwen3-vl:8b-instruct` | graphics cards with 8 GB or more; more reliable |
+
+Choose one with `--model`.
+
+Not ready to hand over the mouse? `--dry-run` shows what it would do and touches nothing.
+
+**Stop it at any time:** press Esc twice or press Stop. You can also say "stop" with `--voice`, but short words are sometimes misheard, so rely on Esc. `Ctrl+Alt+Space` opens the bar, or stops a running task.
+
+### Other models
+
+Optional, and these may cost money:
+
+```bash
+# OpenAI (paid; set OPENAI_API_KEY)
+updraft --backend openai
+
+# OpenAI, with your voice going straight into the model (paid)
+updraft --backend realtime --voice --speak
+
+# Any OpenAI-compatible server, such as LM Studio, llama.cpp or vLLM (key, if it has one, in UPDRAFT_API_KEY)
+updraft --backend custom --base-url http://localhost:1234/v1 --model <model>
+```
+
+## How it compares
+
+| Skydive | Updraft |
+| --- | --- |
+| Live video into the model | The screen is captured up to 10 times a second. Local models get 1 image per turn, other HTTP models up to 3; the realtime backend gets new frames while actions run. Not true video. |
+| Acts while you are still talking | Yes, from your first short pause |
+| Acts while the model is still thinking | Each action runs as soon as its line has streamed in |
+| Your input always wins | Yes. Touch the mouse or keyboard and it pauses, then looks again before going on |
+| Asks before sending or deleting | Yes. No answer within 20 seconds means no |
+| Draws and writes on your screen | Circles, boxes, arrows, captions, and you can ask for other colours |
+| Adjustable cursor speed | `--cursor slow`, `normal`, `fast` or `instant` |
+| Audio straight into the model | `--backend realtime`; otherwise speech is recognised on your computer |
+
+The biggest gap is speed. OpenAI rebuilt its inference stack for Skydive and offers no API for it, so Updraft is as fast
+as the model you point it at.
+
+## Safety
+
+An agent with your mouse can do anything you can. Updraft adds these checks on your computer, outside the model:
+
+- Buttons that look like send, pay, delete or similar, and risky shell commands, need your approval. The model can ask for
+  more reviews but cannot skip these.
+- If the spot it is about to click has changed since it looked, it does not click.
+- If a click changed nothing on screen, the same click is not sent again, so nothing is ordered or sent twice by mistake.
+- Its own control bar is blanked out of what the model sees, and clicks there are refused, so it cannot approve itself.
+
+These have limits. The button check relies on the model naming what it clicks honestly and in English, and a web page can try to mislead the
+model. Do not leave it unattended with accounts or files you care about.
+
+**Privacy.** Screenshots stay in memory and are never saved by Updraft. With the default local model they never leave your
+computer. With an online backend they are sent to that provider, as is your microphone audio with `realtime`. Everything visible on the chosen monitor is included.
+
+## Platforms
+
+- **Linux (X11):** tested. Drawings need a compositor, which most desktops have. Wayland is not supported.
+- **Windows:** the installer and app are tested under Wine, not yet on a real Windows PC. Windows does not let Updraft
+  control programs that run as administrator.
+- **macOS:** the libraries support it, but it has not been tested. It will ask for Screen Recording, Accessibility, Input
+  Monitoring and Microphone.
+
+On-device speech recognition is English only and downloads a 310 MB model on first use.
+
+## Settings
+
+Any long option can be set in `~/.config/updraft/config.toml`:
+
+```toml
+model = "qwen3-vl:8b-instruct"
+cursor = "normal"
+coords = "auto"        # "pixel" or "1000" if clicks land in the wrong place
+max_side = 1440        # smaller is faster, larger is sharper
+review_seconds = 20
+```
+
+If clicks land consistently off target, try `--coords 1000`: some models answer on a 0 to 1000 grid.
+
+## Development
+
+```bash
+pip install -e '.[voice,dev]'
+xvfb-run -s "-screen 0 1000x600x24" pytest
+```
+
+The desktop tests use a real display, a real app and real input; only the model is scripted. They need `xdotool`.
+
+| File | Job |
+| --- | --- |
+| `screen.py` | live capture and change detection |
+| `actions.py` | the action language and its validation |
+| `brains.py`, `realtime.py` | model connections |
+| `session.py` | the look, act, look loop |
+| `control.py` | mouse and keyboard, and yielding to you |
+| `safety.py` | what needs approval |
+| `launch.py`, `packaging/` | the Windows installer and its first run |
+| `ui.py`, `look.py`, `setup_window.py` | the bar, the drawing layer, the ribbon, the first-run window |
+| `app.py`, `voice.py` | putting it together, speech |
+
+MIT licensed.
