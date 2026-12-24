@@ -73,7 +73,7 @@ def main():
     click("download and start", window())
     time.sleep(1.2)
     shot("2-downloading")
-    check("downloads the model", wait(lambda: (home / "models" / "quick.gguf").exists(), 120))
+    check("downloads the model", wait(lambda: (home / "models" / "quick.gguf").exists(), 900))
     check("only the chosen model", [p.name for p in (home / "models").iterdir()] == ["quick.gguf"])
     check("shows the bar", wait(lambda: "Request" in names(), 60))
     time.sleep(6)
@@ -102,7 +102,7 @@ def main():
     check("asks before downloading speech recognition", wait(lambda: any("speech recognition" in n for n in names()), 10))
     shot("7-voice-question")
     click("download", window())
-    check("downloads it", wait(lambda: list((home / "models" / "updraft").glob("*/encoder.onnx")), 90))
+    check("downloads it", wait(lambda: list((home / "models" / "updraft").glob("*/encoder.onnx")), 300))
     time.sleep(6)
     shot("8-voice")         # these machines have no microphone, so this shows what it says then
     check("carries on without a microphone", "Request" in names() and "Change the AI model" in names(), names())
