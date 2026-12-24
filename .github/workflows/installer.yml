@@ -1,0 +1,34 @@
+name: Installer
+on:
+  push:
+    paths: ["packaging/**", "updraft/**", "tests/installer_live.py", ".github/workflows/installer.yml", "pyproject.toml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update -q && sudo apt-get install -yq nsis
+      - run: bash packaging/windows/build.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: Updraft-Setup, path: build/windows/Updraft-Setup.exe}
+  install:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: Updraft-Setup}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -q mss pynput
+      - shell: bash
+        run: python tests/installer_live.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: installer-screens, path: "screens/*", if-no-files-found: ignore}
