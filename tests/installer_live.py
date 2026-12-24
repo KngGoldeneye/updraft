@@ -52,7 +52,7 @@ def names():
 
 
 def click(label, hwnd):
-    e = next(e for e in windows.Reader().window(hwnd) if label.lower() in e.name.lower())
+    e = next(e for e in windows.Reader().window(hwnd) if label.lower() in e.name.lower() and e.role != "text")
     mouse.Controller().position = tuple(map(int, e.center))
     time.sleep(0.2)
     mouse.Controller().click(mouse.Button.left)
