@@ -25,7 +25,7 @@ PLAIN = re.compile(r"^(?:please )?(press|click|click on|hit|tap|push|open|choose
 
 
 class TextSession(Session):
-    """`eyes` has read() -> Page and open(name) -> str (a note, or '')."""
+    """`eyes` has read() -> Page, reachable(x, y) and open(name) -> str (a note, or '')."""
 
     def __init__(self, cfg, screen, hands, emit, eyes, brain=None):
         super().__init__(cfg, screen, hands, emit, brain or HttpBrain(cfg))
@@ -205,9 +205,8 @@ class TextSession(Session):
             self.hands.check()
             self.emit("act", action=action)
             if not self.cfg.dry_run:
-                if note := await self.eyes.open(name, self.hands):
+                if note := await self.eyes.open(name):
                     raise Replan(note)
-                await asyncio.sleep(1.2)          # programs take a moment to appear
         else:
             raise Replan("that is not something I can do")
         self._before = (this, page.text)
@@ -230,6 +229,8 @@ class TextSession(Session):
         fx, fy = self._x(x), self._y(y)
         if not (0 <= fx <= 1 and 0 <= fy <= 1):
             raise Replan(f"“{label}” is on another monitor, which I cannot use")
+        if not self.eyes.reachable(x, y):
+            raise Replan(f"“{label}” is covered by another window")
         return Action("click", {"x": fx, "y": fy, "on": label, "count": count})
 
     @staticmethod

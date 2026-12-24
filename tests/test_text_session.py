@@ -24,7 +24,7 @@ class Eyes:
     """Stands in for UI Automation: the test app's real layout and what it currently says."""
 
     def __init__(self, desk):
-        self.desk, self.opened, self.extra = desk, [], []
+        self.desk, self.opened, self.extra, self.covered = desk, [], [], False
 
     def read(self):
         x, y = self.desk.origin
@@ -33,7 +33,10 @@ class Eyes:
                                   Element("button", "Apply", at(50, 120, 170, 160)),
                                   Element("button", "Send", at(200, 120, 320, 160)), *self.extra])
 
-    async def open(self, name, hands):
+    def reachable(self, x, y):
+        return not self.covered
+
+    async def open(self, name):
         self.opened.append(name)
         return ""
 
@@ -162,3 +165,11 @@ def test_a_named_send_button_still_needs_approval(desk):
     d.engine.answer(False)
     d.finish()
     assert d.state["clicks"] == []
+
+
+def test_never_clicks_a_window_in_the_way(desk):
+    d = desk()
+    d.eyes.covered = True
+    d.engine.submit("press Apply")
+    d.finish()
+    assert d.state["clicks"] == [] and "covered" in said(d)[0]

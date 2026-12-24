@@ -180,7 +180,7 @@ def _share_the_computer(exe: Path) -> list[str]:
     if sys.platform == "win32":
         from .windows import physical_cores
         cores = physical_cores()
-    args = ["-t", str(max(1, min(cores - 1, 8)))]         # always leave a core alone
+    args = ["-t", str(max(2, min(cores - 1, 8)))]         # leave a core alone, unless there are only two
     try:
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         found = subprocess.run([str(exe), "--list-devices"], capture_output=True, text=True, timeout=15, creationflags=flags)

@@ -5,13 +5,18 @@ method and property numbers from Microsoft's uiautomationclient.h.
 """
 from __future__ import annotations
 
+import asyncio
 import ctypes
+import json
 import os
 import re
 import subprocess
+import threading
+import time
+import webbrowser
 from ctypes import POINTER, byref, c_int, c_void_p, wintypes
 
-from .reader import Element
+from .reader import Element, Page, lay_out
 
 NAME, KIND, RECT, FOCUS, ENABLED = 30005, 30003, 30001, 30008, 30010
 PASSWORD, OFFSCREEN, VALUE, READ_ONLY, RANGE, SELECTED, TOGGLED = 30019, 30022, 30045, 30046, 30047, 30079, 30086
@@ -19,6 +24,7 @@ WANTED = (NAME, KIND, RECT, FOCUS, ENABLED, PASSWORD, OFFSCREEN, VALUE, READ_ONL
 KINDS = {50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link", 50006: "image",
          50007: "listitem", 50011: "menuitem", 50013: "radio", 50015: "slider", 50016: "spinner", 50019: "tab",
          50020: "text", 50024: "treeitem", 50029: "listitem", 50030: "document", 50031: "splitbutton", 50035: "button"}
+SCROLL_PART = re.compile(r"^(line|page|column) (up|down|left|right)$", re.I)
 LIMIT = 1500         # elements looked at in one window
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -31,6 +37,8 @@ for _f in ("IsWindowVisible", "IsIconic", "SetForegroundWindow"):
 user32.ShowWindow.argtypes = [wintypes.HWND, c_int]
 user32.GetWindowTextW.argtypes = user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, c_int]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, POINTER(wintypes.DWORD)]
+user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+user32.GetAncestor.argtypes, user32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
 user32.GetWindowRect.argtypes = [wintypes.HWND, POINTER(wintypes.RECT)]
 
 
@@ -126,6 +134,8 @@ class Reader:
         if box[2] - box[0] < 3 or box[3] - box[1] < 3:
             return None
         name = (self._prop(raw, NAME) or "").strip()
+        if SCROLL_PART.match(name) or (role == "menuitem" and name == "System"):
+            return None         # the pieces of a scroll bar, and the icon in the title bar
         if self._prop(raw, PASSWORD):
             return Element("text", f"{name or 'Password'} (a password box: the user must fill this in)", box)
         value = self._prop(raw, VALUE) or ""
@@ -191,18 +201,41 @@ def front() -> tuple[int, str, list[int], list[str]]:
     return main[0], main[1], menus, list(dict.fromkeys(t for h, t in titled if h != main[0]))[:8]
 
 
-def switch_to(name: str) -> bool:
-    want = name.lower().strip()
-    hits = [h for h, t in windows() if t and want and (want in t.lower() or t.lower().endswith(want))]
-    if not hits:
-        return False
-    if user32.IsIconic(hits[0]):
-        user32.ShowWindow(hits[0], 9)
+def bring_forward(hwnd):
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)
     # Windows only lets a program change the front window just after input, so press and release Alt.
     user32.keybd_event(0x12, 0, 0, 0)
-    user32.SetForegroundWindow(hits[0])
+    user32.SetForegroundWindow(hwnd)
     user32.keybd_event(0x12, 0, 2, 0)
-    return True
+
+
+def switch_to(name: str) -> bool:
+    want = name.lower().strip()
+    hits = [h for h, t in windows() if want and want in t.lower()]
+    if hits:
+        bring_forward(hits[0])
+    return bool(hits)
+
+
+def programs() -> dict[str, str]:
+    """Everything in the Start menu: name and how Windows refers to it."""
+    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                          "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
+                         capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                         creationflags=subprocess.CREATE_NO_WINDOW).stdout
+    found = json.loads(out or "[]")
+    return {a["Name"]: a["AppID"] for a in (found if isinstance(found, list) else [found]) if a.get("Name") and a.get("AppID")}
+
+
+def choose_program(name: str, all_of_them: dict[str, str]) -> str:
+    want = name.lower().strip()
+    names = sorted(all_of_them, key=len)        # "Word" before "WordPad"
+    for test in (lambda n: n == want, lambda n: n.startswith(want), lambda n: want in n, lambda n: len(n) > 3 and n in want):
+        for n in names:
+            if want and test(n.lower()):
+                return n
+    return ""
 
 
 WEB = re.compile(r"^(https?://)?([\w-]+\.)+[a-z]{2,}(/\S*)?$", re.I)
@@ -231,35 +264,52 @@ class Eyes:
     """What the text session sees and opens programs with."""
 
     def __init__(self):
-        self.reader = None
+        self.reader, self.hwnd, self.menus, self._programs = None, 0, [], None
+        self._listing = threading.Thread(target=self._list, daemon=True)
+        self._listing.start()
 
-    def read(self):
-        from .reader import Page, lay_out
+    def _list(self):
+        try:
+            self._programs = programs()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self._programs = {}
+
+    def read(self) -> Page:
         if not self.reader:
             self.reader = Reader()
-        hwnd, title, menus, others = front()
-        if not hwnd:
+        self.hwnd, title, self.menus, others = front()
+        if not self.hwnd:
             return Page("", text="Window: Desktop (no program is open)")
-        open_menus = [e for m in menus for e in self.reader.window(m)]
+        if user32.GetForegroundWindow() not in (self.hwnd, *self.menus):
+            bring_forward(self.hwnd)        # Start, the taskbar or our own bar had the keyboard
+            time.sleep(0.25)
         # An open menu covers what is behind it, so only the menu can be used.
-        page = lay_out(title, open_menus if len(open_menus) > 1 else self.reader.window(hwnd), others)
-        return page
+        choices = [e for m in self.menus for e in self.reader.window(m)]
+        return lay_out(title, choices if len(choices) > 1 else self.reader.window(self.hwnd), others)
 
-    async def open(self, name: str, hands) -> str:
-        import asyncio
-        import webbrowser
+    def reachable(self, x: float, y: float) -> bool:
+        """Whether a click here would land in the window that was read, not in something on top of it."""
+        top = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
+        return top in (self.hwnd, *self.menus) or _owner(top) == _owner(self.hwnd)
+
+    async def open(self, name: str) -> str:
         if not name:
             return "nothing to open"
+        before = user32.GetForegroundWindow()
         if switch_to(name):
             return ""
         if address := web_address(name):
             webbrowser.open(address)
-            return ""
-        if "\\" in name or "/" in name or len(name) > 60:
-            return f"“{name}” is not the name of a program"
-        await hands.press("win")           # the Start menu finds programs by name
-        await asyncio.sleep(0.7)
-        await hands.type(name)
-        await asyncio.sleep(1.0)
-        await hands.press("enter")
+        else:
+            await asyncio.to_thread(self._listing.join, 20)
+            found = choose_program(name, self._programs or {})
+            if not found:
+                return f"there is no program called “{name}” on this computer"
+            os.startfile("shell:AppsFolder\\" + self._programs[found])
+        for _ in range(80):                 # wait for its window, up to eight seconds
+            await asyncio.sleep(0.1)
+            now = user32.GetForegroundWindow()
+            if now and now != before and _owner(now) != os.getpid() and _text(now):
+                break
+        await asyncio.sleep(0.6)
         return ""
