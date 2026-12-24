@@ -1,19 +1,27 @@
-import subprocess, os, time, sys, webbrowser
+import sys, time, webbrowser, ctypes
+from ctypes import wintypes, byref
 sys.stdout.reconfigure(encoding='utf-8', line_buffering=True)
 sys.path.insert(0, '.')
 from updraft import windows as w
-from pathlib import Path
-exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
-for tag, cmd in (("com", w.LIST_PROGRAMS), ("startapps", "Get-StartApps | Select -First 5 | Out-String"), ("count", "(New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items().Count")):
-    for e in (env, None):
-        t = time.time()
-        try:
-            r = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, encoding="utf-8", errors="replace", timeout=60, env=e, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-            print(tag, e is None, r.returncode, round(time.time()-t, 1), repr(r.stdout[:600]), repr(r.stderr[:500]))
-        except Exception as x: print(tag, repr(x))
-for root in (os.environ["ProgramData"], os.environ["APPDATA"]):
-    print([p.stem for p in (Path(root) / "Microsoft/Windows/Start Menu/Programs").rglob("*.lnk")][:60])
-print(webbrowser.open("https://example.com"), webbrowser.get())
-for i in range(12):
-    time.sleep(1.5); print(i, w.front()[1:2], [t for _, t in w.windows() if t])
+from updraft.reader import lay_out
+u = w.user32
+webbrowser.open("https://example.com")
+for i in range(3):
+    time.sleep(6)
+    print("== ", i, "foreground", u.GetForegroundWindow())
+    E = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def each(h, _):
+        c = w._text(h, u.GetClassNameW)
+        if u.IsWindowVisible(h) or "Chrome" in c:
+            r = wintypes.RECT(); u.GetWindowRect(h, byref(r)); cl = ctypes.c_int()
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(h), 14, byref(cl), 4)
+            print(h, c, repr(w._text(h)), "vis", u.IsWindowVisible(h), "iconic", u.IsIconic(h), (r.left, r.top, r.right, r.bottom), "owner", u.GetWindow(h, 4), "cloaked", cl.value, "enabled", u.IsWindowEnabled(wintypes.HWND(h)))
+        return True
+    u.EnumWindows(E(each), 0)
+rd = w.Reader()
+for h, t in w.windows():
+    if "Chrome" in w._text(h, u.GetClassNameW):
+        for k in range(2):
+            t0 = time.time(); e = rd.window(h); print(h, t, len(e), round(time.time() - t0, 2), "s"); time.sleep(1.5)
+        print(lay_out(t, e).text)
+import mss, mss.tools
