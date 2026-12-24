@@ -98,6 +98,14 @@ def main():
     out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Process llama-server | Select -Expand PriorityClass"],
                          capture_output=True, text=True).stdout.strip()
     check("engine runs at low priority", out == "BelowNormal", out)
+    click("listen", window())
+    check("asks before downloading speech recognition", wait(lambda: any("speech recognition" in n for n in names()), 10))
+    shot("7-voice-question")
+    click("download", window())
+    check("downloads it", wait(lambda: list((home / "models" / "updraft").glob("*/encoder.onnx")), 90))
+    time.sleep(6)
+    shot("8-voice")         # these machines have no microphone, so this shows what it says then
+    check("carries on without a microphone", "Request" in names() and "Change the AI model" in names(), names())
     click("change the ai model", window())
     time.sleep(5)
     shot("6-switch")

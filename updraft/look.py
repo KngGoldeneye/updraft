@@ -122,7 +122,8 @@ class Ribbon(QWidget):
 
 
 class Button(QAbstractButton):
-    """`fill` is for the one main action, `line` for the others, `bare` for a lone icon."""
+    """`fill` is for the one main action, `line` for the others, `bare` for a lone icon,
+    `quiet` for one that shows its state in the icon alone."""
 
     def __init__(self, text="", kind="line", icon="", tip="", color=NAVY):
         super().__init__()
@@ -150,7 +151,7 @@ class Button(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         ink = QColor(self.color)
-        on = self.kind == "fill" or self.isChecked()
+        on = self.kind == "fill" or (self.isChecked() and self.kind != "quiet")
         if not self.isEnabled():
             p.setOpacity(0.35)
         if on:
@@ -201,8 +202,12 @@ class Button(QAbstractButton):
                 p.drawEllipse(QPointF(knob, y), 2.4, 2.4)
         elif self.icon_name == "speaker":
             p.drawPolygon(QPolygonF([QPointF(-8, -3), QPointF(-4.5, -3), QPointF(0, -7), QPointF(0, 7), QPointF(-4.5, 3), QPointF(-8, 3)]))
-            for r in (4, 8):
-                p.drawArc(QRectF(1 - r, -r, 2 * r, 2 * r), -50 * 16, 100 * 16)
+            if self.isChecked():
+                for r in (4, 8):
+                    p.drawArc(QRectF(1 - r, -r, 2 * r, 2 * r), -50 * 16, 100 * 16)
+            else:
+                p.drawLine(QPointF(4, -3), QPointF(9, 3))
+                p.drawLine(QPointF(9, -3), QPointF(4, 3))
         elif self.icon_name == "mic":
             p.drawRoundedRect(QRectF(-3.2, -8.5, 6.4, 11), 3.2, 3.2)
             arc = QPainterPath(QPointF(-6.5, -1))

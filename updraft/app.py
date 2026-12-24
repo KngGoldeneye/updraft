@@ -232,9 +232,9 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
         elif kind == "caption":
             caption(d["text"])
         elif kind == "partial":
-            bar.status("“" + d["text"][-70:] + "”", "listen")
+            bar.status(d["text"], "listen", keep_end=True)
         elif kind in ("hearing", "listening"):
-            bar.status("Listening. Say what you want, or “stop”.", "listen")
+            bar.status("Listening. Say “stop” to stop me.", "listen")
         elif kind == "yield":
             bar.status("You have the mouse. I’ll wait.", "wait")
         elif kind == "no_voice":

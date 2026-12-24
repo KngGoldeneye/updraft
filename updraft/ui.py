@@ -215,12 +215,12 @@ class Bar(QWidget):
         self.mic_btn.setCheckable(True)
         self.mic_btn.setVisible(has_mic)
         self.has_mic, self.can_speak = has_mic, False
-        self.speak_btn = self._button("", None, kind="bare", icon="speaker", tip="Read replies aloud")
+        self.speak_btn = self._button("", None, kind="quiet", icon="speaker", tip="Read replies aloud")
         self.speak_btn.setCheckable(True)
         self.speak_btn.hide()           # it only matters while listening
         self.mic_btn.toggled.connect(self._mic)
         self.models_btn = self._button("", self.models.emit, kind="bare", icon="models", tip="Change the AI model", color=DUSK)
-        self.models_btn.setVisible(can_change_model)
+        self.can_change_model = can_change_model
         close = self._button("", self.close, kind="bare", icon="close", tip="Quit Updraft", color=DUSK)
 
         row = QHBoxLayout()
@@ -271,11 +271,12 @@ class Bar(QWidget):
         return b
 
     # --- what it shows
-    def status(self, text: str, state: str = ""):
+    def status(self, text: str, state: str = "", keep_end=False):
         """Shown in the empty text field, so there is one place to look and to type."""
         self.setToolTip(text)
         space = max(120, self.entry.width() - 12)
-        self.entry.setPlaceholderText(self.entry.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, space))
+        self.entry.setPlaceholderText(self.entry.fontMetrics().elidedText(
+            text, Qt.TextElideMode.ElideLeft if keep_end else Qt.TextElideMode.ElideRight, space))
         if state and not self._asking:
             self.ribbon.set(state)
 
@@ -288,7 +289,9 @@ class Bar(QWidget):
     def _refresh(self):
         typing = bool(self.entry.text().strip())
         self.stop_btn.setVisible(self.busy and not typing)
-        self.go.setVisible(typing or not self.busy)
+        listening = self.mic_btn.isChecked()
+        self.go.setVisible(typing or not (self.busy or listening))
+        self.models_btn.setVisible(self.can_change_model and not listening)
         self.go.setEnabled(typing)
 
     def _mic(self, on: bool):
@@ -296,6 +299,8 @@ class Bar(QWidget):
         self.mic_btn.setToolTip(tip)
         self.mic_btn.setAccessibleName(tip)
         self.speak_btn.setVisible(on and self.can_speak)
+        self._refresh()
+        self.layout().activate()        # so the text below is fitted to the room there now is
         if not self.busy:
             self.status("Getting ready to listen…" if on else self.PROMPT, "listen" if on else "idle")
         self.mic.emit(on)
