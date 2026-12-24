@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Updraft-Setup.exe on Linux. Needs: uv, nsis, unzip, curl, python3 with Pillow.
+# Builds Updraft-Setup.exe on Linux. Needs: uv, nsis, unzip, curl.
 set -euo pipefail
 cd "$(dirname "$0")"; ROOT=$(cd ../..; pwd); W=${1:-$ROOT/build/windows}; mkdir -p "$W/dl"
 PY_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20260718/cpython-3.13.14%2B20260718-x86_64-pc-windows-msvc-install_only_stripped.tar.gz
@@ -33,7 +33,7 @@ cp -r "$A/engine" "$A/engine-safe"
 rm -f "$A/engine-safe/"ggml-vulkan.dll "$A/engine-safe/"ggml-cpu-{sapphirerapids,cannonlake,skylakex,zen4,icelake,cooperlake,cascadelake}.dll
 find "$A" -name __pycache__ -prune -exec rm -rf {} +
 
-python3 "$ROOT/packaging/windows/icon.py" "$W/updraft.ico"
+uv run -q --no-project --with pillow python "$ROOT/packaging/windows/icon.py" "$W/updraft.ico"
 cp "$W/updraft.ico" "$A/"
 [ -z "${NO_EXE:-}" ] || exit 0
 makensis -V2 ${FAST:+-DFAST} -DAPP="$A" -DICON="$W/updraft.ico" -DOUT="$W/Updraft-Setup.exe" "$ROOT/packaging/windows/installer.nsi"
