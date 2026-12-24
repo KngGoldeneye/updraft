@@ -1,7 +1,7 @@
 """The double-click start used by the Windows installer.
 
-First run: downloads the free model. Every run: starts the bundled llama.cpp engine on
-this computer, opens Updraft against it, and stops the engine again on the way out.
+First run: asks which free AI model to use and downloads that one. Every run: starts the bundled
+llama.cpp engine on this computer, opens Updraft against it, and stops the engine on the way out.
 """
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import secrets
-import shutil
 import socket
 import ssl
 import subprocess
@@ -22,12 +21,9 @@ from pathlib import Path
 import certifi
 import httpx
 
-REPO, MODEL = "ai/qwen3-vl", "qwen3-vl-4b-instruct"
-# name: (sha256, size). Files come from Docker Hub, which hosts them without an account.
-FILES = {
-    "model.gguf": ("a5563711a524defc06d67438a497ce4ba9a0fb126f28456a9f207e2ad104eb75", 2546342176),
-    "mmproj.gguf": ("1b9f4e92f0fbda14d7d7b58baed86039b8a980fe503d9d6a9393f25c0028f1fc", 836180640),
-}
+from . import models
+from .models import Model, data_dir
+
 log = logging.getLogger("updraft")
 
 
@@ -37,11 +33,6 @@ class SetupError(RuntimeError):
 
 class Cancelled(Exception):
     pass
-
-
-def data_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
-    return Path(base) / "Updraft"
 
 
 def engines() -> list[Path]:
@@ -55,11 +46,6 @@ def engines() -> list[Path]:
 
 # --- model download
 
-def missing(folder: Path) -> list[str]:
-    return [n for n, (_, size) in FILES.items()
-            if not (folder / n).is_file() or (folder / n).stat().st_size != size]
-
-
 def _trust() -> ssl.SSLContext:
     """The system's trusted certificates as well as the bundled ones: antivirus programs and
     office networks that scan web traffic add their own to the system."""
@@ -68,33 +54,31 @@ def _trust() -> ssl.SSLContext:
     return ctx
 
 
-def download(folder: Path, report, cancelled=lambda: False, transport=None):
-    """Fetch what is missing. Interrupted downloads carry on where they stopped."""
+def download(model: Model, report, cancelled=lambda: False, transport=None):
+    """Fetch what this model still needs. Interrupted downloads carry on where they stopped."""
+    folder = models.folder(model)
     folder.mkdir(parents=True, exist_ok=True)
-    need = missing(folder)
-    parts = {n: folder / (n + ".part") for n in need}
-    have = {n: p.stat().st_size if p.exists() else 0 for n, p in parts.items()}
-    todo = sum(FILES[n][1] - min(have[n], FILES[n][1]) for n in need)
-    if shutil.disk_usage(folder).free < todo + 500_000_000:
-        raise SetupError(f"There is not enough free disk space. Updraft needs about {todo / 1e9 + 0.5:.0f} GB.")
-    total = sum(size for _, size in FILES.values())
-    base = sum(size for n, (_, size) in FILES.items() if n not in need)
+    need, todo = models.missing(model), models.to_download(model)
+    if models.free_space() < todo + 500_000_000:
+        raise SetupError(f"There is not enough free disk space. This model needs {todo / 1e9 + 0.5:.1f} GB more.")
+    done = sum(size for n, (_, size) in model.files.items() if n not in need)
     with httpx.Client(follow_redirects=True, timeout=30, transport=transport, verify=_trust()) as http:
         for name in need:
-            _fetch(http, name, parts[name], lambda got: report((base + got) / total), cancelled)
+            part = folder / (name + ".part")
+            _fetch(http, model, name, part, lambda got: report((done + got) / model.size), cancelled)
             report(None)       # checking
-            sha, size = FILES[name]
-            with open(parts[name], "rb") as f:
+            sha, size = model.files[name]
+            with open(part, "rb") as f:
                 good = hashlib.file_digest(f, "sha256").hexdigest() == sha
             if not good:
-                parts[name].unlink()
+                part.unlink()
                 raise SetupError("The download was damaged. Please try again.")
-            parts[name].replace(folder / name)
-            base += size
+            part.replace(folder / name)
+            done += size
 
 
-def _fetch(http, name, part: Path, report, cancelled):
-    sha, size = FILES[name]
+def _fetch(http, model: Model, name, part: Path, report, cancelled):
+    sha, size = model.files[name]
     failures = 0
     while True:
         got = part.stat().st_size if part.exists() else 0
@@ -105,9 +89,9 @@ def _fetch(http, name, part: Path, report, cancelled):
             return
         try:
             token = http.get("https://auth.docker.io/token", params={
-                "service": "registry.docker.io", "scope": f"repository:{REPO}:pull"}).raise_for_status().json()["token"]
+                "service": "registry.docker.io", "scope": f"repository:{model.repo}:pull"}).raise_for_status().json()["token"]
             headers = {"Authorization": f"Bearer {token}", "Range": f"bytes={got}-"}
-            with http.stream("GET", f"https://registry-1.docker.io/v2/{REPO}/blobs/sha256:{sha}", headers=headers) as r:
+            with http.stream("GET", f"https://registry-1.docker.io/v2/{model.repo}/blobs/sha256:{sha}", headers=headers) as r:
                 r.raise_for_status()
                 if r.status_code != 206:
                     got = 0         # the server ignored the range, so start over
@@ -221,8 +205,8 @@ def _die_with_us(proc):
 
 # --- window
 
-def prepare(app, voice: bool) -> LocalModel | None:
-    """Show progress until the model is ready. None if the user cancels."""
+def prepare(ask: bool) -> tuple[Model, LocalModel] | None:
+    """Choose if needed, download if needed, and start the engine. None if the user cancels."""
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QDialog
 
@@ -234,14 +218,13 @@ def prepare(app, voice: bool) -> LocalModel | None:
         failed = Signal(str)
         ready = Signal()
 
-    folder = data_dir() / "models"
-    news, stop, result = News(), threading.Event(), []
+    news, stop, result, threads = News(), threading.Event(), [], []
+    box = SetupWindow()
 
-    def work():
+    def work(model: Model):
         try:
-            if missing(folder):
-                news.text.emit("Downloading the AI model",
-                               "This happens once. You can close this and carry on later.")
+            if models.missing(model):
+                news.text.emit(f"Downloading {model.full_name}", "This happens once. You can close this and carry on later.")
                 shown = [-1]
 
                 def report(part):
@@ -249,43 +232,40 @@ def prepare(app, voice: bool) -> LocalModel | None:
                     if value != shown[0]:
                         shown[0] = value
                         news.progress.emit(value)
-                download(folder, report, stop.is_set)
-            if voice:
-                from .voice import ensure_model
-                news.progress.emit(-1)
-                news.text.emit("Downloading speech recognition", "310 MB. This happens once.")
-                ensure_model()
+                download(model, report, stop.is_set)
             news.progress.emit(-1)
-            news.text.emit("Starting the AI model", "It runs on this computer, so nothing on your screen leaves it.")
-            result.append(LocalModel(folder).start(stop.is_set))
+            news.text.emit(f"Starting {model.full_name}", "It runs on this computer, so nothing on your screen leaves it.")
+            result.append((model, LocalModel(models.folder(model)).start(stop.is_set)))
             news.ready.emit()
         except Cancelled:
             pass
         except Exception as e:
             log.exception("setup failed")
-            known = isinstance(e, SetupError) or type(e).__name__ == "VoiceError"
-            news.failed.emit(str(e) if known else f"Something went wrong: {e}")
+            news.failed.emit(str(e) if isinstance(e, SetupError) else f"Something went wrong: {e}")
 
-    box = SetupWindow(sum(size for _, size in FILES.values()))
-    threads = []
-
-    def begin():
-        box.working()
-        threads.append(threading.Thread(target=work, daemon=True))
+    def begin(model: Model):
+        models.choose(model)
+        box.work_on(model)
+        threads.append(threading.Thread(target=work, args=(model,), daemon=True))
         threads[-1].start()
 
     news.text.connect(box.say)
     news.progress.connect(box.progress)
     news.failed.connect(box.failed)
     news.ready.connect(box.accept)
-    box.again.clicked.connect(begin)
-    begin()
+    box.picked.connect(begin)
+    now = models.chosen()
+    if ask or not now:
+        box.pick(now or models.suggested())
+    else:
+        begin(now)
     done = box.exec() == QDialog.DialogCode.Accepted
     stop.set()
     if not done:
-        threads[-1].join(10)
+        if threads:
+            threads[-1].join(10)
         if result:
-            result[0].stop()
+            result[0][1].stop()
         return None
     return result[0]
 
@@ -315,25 +295,36 @@ def main(argv=None) -> int:
     if not lock.tryLock(100):
         QMessageBox.information(None, "Updraft", "Updraft is already open.")
         return 0
-    voice = "--voice" in argv
-    model = None
+    engine = None
+    ask = "--choose" in argv
     try:
-        model = prepare(app, voice)
-        if not model:
-            return 0
-        os.environ["UPDRAFT_API_KEY"] = model.key
+        models.adopt_old_download()
         from . import config
-        from .app import run_ui
-        cfg = config.load({"backend": "custom", "base_url": model.url + "/v1", "model": MODEL,
-                           "voice": voice or None, "max_side": 1280})
-        return run_ui(cfg)
+        from .app import CHANGE_MODEL, run_ui
+        while True:
+            before = models.chosen()
+            ready = prepare(ask)
+            if not ready:
+                if not (ask and before and not models.missing(before)):
+                    return 0
+                models.choose(before)      # changed their mind: carry on with the model they had
+                ask = False
+                continue
+            model, engine = ready
+            os.environ["UPDRAFT_API_KEY"] = engine.key
+            code = run_ui(config.load({"backend": "custom", "base_url": engine.url + "/v1", "coords": "1000",
+                                       "model": model.full_name, "max_side": model.max_side}), can_change_model=True)
+            engine.stop()
+            if code != CHANGE_MODEL:
+                return code
+            ask = True
     except Exception as e:
         log.exception("stopped")
         QMessageBox.critical(None, "Updraft", f"Updraft had to stop.\n\n{e}\n\nDetails are in {home / 'updraft.log'}")
         return 1
     finally:
-        if model:
-            model.stop()
+        if engine:
+            engine.stop()
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import hashlib
 import os
 import queue
 import re
+import shutil
 import tarfile
 import threading
 import urllib.request
@@ -26,9 +27,23 @@ def cache_dir() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "updraft"
 
 
+PART = "epoch-99-avg-1-chunk-16-left-128"
+NEEDED = ("tokens.txt", f"encoder-{PART}.int8.onnx", f"decoder-{PART}.onnx", f"joiner-{PART}.int8.onnx")
+
+
+def have_model() -> bool:
+    return all((cache_dir() / NAME / n).is_file() for n in NEEDED)
+
+
+def available() -> bool:
+    """Whether the libraries for voice are installed. Downloads nothing."""
+    from importlib.util import find_spec
+    return bool(find_spec("sounddevice") and find_spec("sherpa_onnx"))
+
+
 def ensure_model(report=lambda text: None) -> Path:
     folder = cache_dir() / NAME
-    if folder.is_dir():
+    if have_model():
         return folder
     cache_dir().mkdir(parents=True, exist_ok=True)
     part = cache_dir() / (NAME + ".part")
@@ -43,18 +58,20 @@ def ensure_model(report=lambda text: None) -> Path:
                 got += len(chunk)
                 if total and (pct := got * 100 // total) // 5 != shown:
                     shown = pct // 5
-                    report(f"Downloading the speech model, {pct}%")
+                    report(f"Downloading speech recognition, {pct}%")
         if digest.hexdigest() != SHA256:
             raise VoiceError("the speech model download did not match its checksum")
         staging = cache_dir() / (NAME + ".tmp")
         with tarfile.open(part) as tar:
-            tar.extractall(staging, filter="data")
+            # The archive also holds a larger copy of the model that Updraft does not use.
+            tar.extractall(staging, [m for m in tar if m.name in {f"{NAME}/{n}" for n in NEEDED}], filter="data")
+        shutil.rmtree(folder, ignore_errors=True)
         (staging / NAME).rename(folder)
-        staging.rmdir()
     except OSError as e:
         raise VoiceError(f"could not fetch the speech model: {e}") from e
     finally:
         part.unlink(missing_ok=True)
+        shutil.rmtree(cache_dir() / (NAME + ".tmp"), ignore_errors=True)
     return folder
 
 
@@ -66,7 +83,7 @@ class Recognizer:
             import sherpa_onnx
         except ImportError as e:
             raise VoiceError("voice needs an extra: pip install 'updraft[voice]'") from e
-        f = "epoch-99-avg-1-chunk-16-left-128"
+        f = PART
         self.rec = sherpa_onnx.OnlineRecognizer.from_transducer(
             tokens=str(folder / "tokens.txt"), encoder=str(folder / f"encoder-{f}.int8.onnx"),
             decoder=str(folder / f"decoder-{f}.onnx"), joiner=str(folder / f"joiner-{f}.int8.onnx"),
