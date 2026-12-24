@@ -36,6 +36,9 @@ class Eyes:
     def reachable(self, x, y):
         return not self.covered
 
+    async def knows(self, name):
+        return name == "Paint"
+
     async def open(self, name):
         self.opened.append(name)
         return ""
@@ -173,3 +176,17 @@ def test_never_clicks_a_window_in_the_way(desk):
     d.engine.submit("press Apply")
     d.finish()
     assert d.state["clicks"] == [] and "covered" in said(d)[0]
+
+
+def test_opens_a_known_program_without_the_model(desk):
+    d = desk()
+    d.engine.submit("open Paint")
+    d.finish()
+    assert d.eyes.opened == ["Paint"] and d.model.asked == []
+
+
+def test_does_not_make_up_a_shortcut_for_a_missing_button(desk):
+    d = desk([J("key", keys="ctrl+7")], [J("key", keys="ctrl+7")])
+    d.engine.submit("press Seven")
+    d.finish()
+    assert "“Seven” is not in this window" in said(d)[0]

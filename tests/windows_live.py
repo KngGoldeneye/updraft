@@ -131,8 +131,9 @@ def main():
         shot("3-calculator")
         page = look("Calculator")
         check("opens a program", "calc" in page.title.lower())
-        updraft.ask("press Seven")
-        updraft.ask("click 7")
+        for key in ("Seven", "Multiply by", "Eight", "Equals"):
+            updraft.ask("press " + key)
+        updraft.ask("close this window")
         time.sleep(1)
         shot("4-calculated")
         look("Calculator after")

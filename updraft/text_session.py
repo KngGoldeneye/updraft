@@ -24,6 +24,10 @@ PLAIN = re.compile(r"^(?:please )?(press|click|click on|hit|tap|push|open|choose
                    r"(?: (?:button|tab|link|menu|box|page|file|folder))?[.!]?$", re.I)
 
 
+LAUNCH = re.compile(r"^(?:please )?(?:open|start|launch|run|switch to|go to|bring up) (?:up )?(?:the |my )?(.+?)[.!]?$", re.I)
+KEYS = re.compile(r"\b(ctrl|control|alt|shift|win|enter|return|esc|escape|tab|space|key|arrow|shortcut|f\d+)\b", re.I)
+
+
 class TextSession(Session):
     """`eyes` has read() -> Page, reachable(x, y) and open(name) -> str (a note, or '')."""
 
@@ -80,11 +84,11 @@ class TextSession(Session):
         if not page.items and page.title:
             page.text += "\n(This program does not say what it shows. Only open, key and done will work.)"
 
-        if self._turns == 1 and not self._did and (m := PLAIN.match(self.request)) and (label := find(page, m[2], exact=True)):
-            # Named outright, and right there: no need to think about it.
-            twice = m[1].lower() == "open" and page.items[label].role == "listitem"
+        if self._turns == 1 and not self._did and (plain := await self._plain(page)):
+            # Named outright, and available: no need to think about it.
             try:
-                await self._do({"a": "click", "on": label, **({"count": 2} if twice else {})}, page, seen)
+                await self._do(plain, page, seen)
+                return self._finish(f"Done: {self._did[-1]}.")
             except Declined:
                 return self._finish("Okay, I left that alone.")
             except UserTookOver:
@@ -92,7 +96,6 @@ class TextSession(Session):
                 return
             except Replan as e:
                 return self._finish(f"I could not: {e}.")
-            return self._finish(f"Done: {self._did[-1]}.")
 
         queue: asyncio.Queue = asyncio.Queue()
 
@@ -135,13 +138,21 @@ class TextSession(Session):
         except Replan as e:
             self._did.append(str(e))
             self._stuck += 1
-            if self._stuck >= 3:
+            if self._stuck >= 2:
                 return self._finish(f"I’m stuck: {e}.")
         finally:
             reading.cancel()
         if not acted and not self._stuck:
             return self._finish("I could not work out what to do here. Try saying it another way.")
         await self.runner.settle(last)
+
+    async def _plain(self, page: Page) -> dict | None:
+        if (m := PLAIN.match(self.request)) and (label := find(page, m[2], exact=True)):
+            twice = m[1].lower() == "open" and page.items[label].role == "listitem"
+            return {"a": "click", "on": label, **({"count": 2} if twice else {})}
+        if (m := LAUNCH.match(self.request)) and len(m[1]) < 40 and await self.eyes.knows(m[1]):
+            return {"a": "open", "name": m[1]}
+        return None
 
     def _finish(self, text: str):
         self.busy = False
@@ -192,6 +203,8 @@ class TextSession(Session):
             return True
         elif kind == "key":
             keys = str(obj.get("keys", ""))
+            if (m := PLAIN.match(self.request)) and m[1].lower() != "open" and not KEYS.search(self.request):
+                raise Replan(f"“{m[2]}” is not in this window")       # not a cue to make up a shortcut
             action = Action("key", {"keys": keys}, "this may send your message" if self._composing and "enter" in keys.lower() else "")
             if note := await self._run(action, seen):
                 raise Replan(note)

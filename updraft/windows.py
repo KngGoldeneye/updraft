@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-import json
+import logging
 import os
 import re
 import subprocess
@@ -15,9 +15,11 @@ import threading
 import time
 import webbrowser
 from ctypes import POINTER, byref, c_int, c_void_p, wintypes
+from pathlib import Path
 
 from .reader import Element, Page, lay_out
 
+log = logging.getLogger("updraft")
 NAME, KIND, RECT, FOCUS, ENABLED = 30005, 30003, 30001, 30008, 30010
 PASSWORD, OFFSCREEN, VALUE, READ_ONLY, RANGE, SELECTED, TOGGLED = 30019, 30022, 30045, 30046, 30047, 30079, 30086
 WANTED = (NAME, KIND, RECT, FOCUS, ENABLED, PASSWORD, OFFSCREEN, VALUE, READ_ONLY, RANGE, SELECTED, TOGGLED)
@@ -218,18 +220,26 @@ def switch_to(name: str) -> bool:
     return bool(hits)
 
 
+LIST_PROGRAMS = """[Console]::OutputEncoding = [Text.Encoding]::UTF8
+foreach ($i in (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items()) {
+  [Console]::WriteLine($i.Name + [char]9 + $i.Path) }"""
+
+
 def programs() -> dict[str, str]:
-    """Everything in the Start menu: name and how Windows refers to it."""
-    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                          "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
-                         capture_output=True, encoding="utf-8", errors="replace", timeout=30,
-                         creationflags=subprocess.CREATE_NO_WINDOW).stdout
-    found = json.loads(out or "[]")
-    return {a["Name"]: a["AppID"] for a in (found if isinstance(found, list) else [found]) if a.get("Name") and a.get("AppID")}
+    """Everything in the Start menu: its name, and how Windows refers to it."""
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
+    exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    done = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Command", LIST_PROGRAMS], capture_output=True,
+                          encoding="utf-8", errors="replace", timeout=40, env=env, stdin=subprocess.DEVNULL,
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    found = dict(line.split("\t", 1) for line in done.stdout.splitlines() if "\t" in line)
+    if not found:
+        log.warning("could not list programs: %s", done.stderr[-500:])
+    return found
 
 
 def choose_program(name: str, all_of_them: dict[str, str]) -> str:
-    want = name.lower().strip()
+    want = re.sub(r"^(the|my) | (app|program|browser)$", "", name.lower().strip())
     names = sorted(all_of_them, key=len)        # "Word" before "WordPad"
     for test in (lambda n: n == want, lambda n: n.startswith(want), lambda n: want in n, lambda n: len(n) > 3 and n in want):
         for n in names:
@@ -292,6 +302,13 @@ class Eyes:
         top = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
         return top in (self.hwnd, *self.menus) or _owner(top) == _owner(self.hwnd)
 
+    async def knows(self, name: str) -> bool:
+        """Whether `open` would find this: a window, a website or an installed program."""
+        if web_address(name) or any(name.lower().strip() in t.lower() for _, t in windows()):
+            return True
+        await asyncio.to_thread(self._listing.join, 20)
+        return bool(choose_program(name, self._programs or {}))
+
     async def open(self, name: str) -> str:
         if not name:
             return "nothing to open"
@@ -310,6 +327,6 @@ class Eyes:
             await asyncio.sleep(0.1)
             now = user32.GetForegroundWindow()
             if now and now != before and _owner(now) != os.getpid() and _text(now):
-                break
-        await asyncio.sleep(0.6)
-        return ""
+                await asyncio.sleep(0.6)
+                return ""
+        return f"{name} was started but no window has appeared yet"
