@@ -126,12 +126,17 @@ class Button(QAbstractButton):
 
     def __init__(self, text="", kind="line", icon="", tip="", color=NAVY):
         super().__init__()
-        self.setText(text)
         self.kind, self.icon_name, self.color = kind, icon, QColor(color)
         self.setToolTip(tip)
-        self.setAccessibleName(text or tip)
+        self.setAccessibleName(tip)
+        self.setText(text)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFont(font(14, bold=True))
+
+    def setText(self, text: str):
+        super().setText(text)
+        if text:
+            self.setAccessibleName(text)        # screen readers say what the button shows
 
     def sizeHint(self):
         if not self.text():
