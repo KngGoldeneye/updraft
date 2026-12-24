@@ -55,6 +55,7 @@ class Action:
             case "click": return f"click “{a['on']}”"
             case "type": return "type “" + (a["text"][:40] + "…" if len(a["text"]) > 40 else a["text"]) + "”"
             case "key": return f"press {a['keys']}"
+            case "open": return f"open {a['name']}"
             case "drag": return f"drag {a.get('on') or ''}".strip()
             case "say" | "ask" | "done": return a.get("text") or self.kind
         return self.kind

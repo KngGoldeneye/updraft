@@ -1,0 +1,265 @@
+"""What Windows says is on the screen, through UI Automation, the interface screen readers use.
+
+Called directly through ctypes, so there is nothing extra to install. The numbers are the
+method and property numbers from Microsoft's uiautomationclient.h.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import re
+import subprocess
+from ctypes import POINTER, byref, c_int, c_void_p, wintypes
+
+from .reader import Element
+
+NAME, KIND, RECT, FOCUS, ENABLED = 30005, 30003, 30001, 30008, 30010
+PASSWORD, OFFSCREEN, VALUE, READ_ONLY, RANGE, SELECTED, TOGGLED = 30019, 30022, 30045, 30046, 30047, 30079, 30086
+WANTED = (NAME, KIND, RECT, FOCUS, ENABLED, PASSWORD, OFFSCREEN, VALUE, READ_ONLY, RANGE, SELECTED, TOGGLED)
+KINDS = {50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link", 50006: "image",
+         50007: "listitem", 50011: "menuitem", 50013: "radio", 50015: "slider", 50016: "spinner", 50019: "tab",
+         50020: "text", 50024: "treeitem", 50029: "listitem", 50030: "document", 50031: "splitbutton", 50035: "button"}
+LIMIT = 1500         # elements looked at in one window
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+ole32 = ctypes.WinDLL("ole32")
+oleaut32 = ctypes.WinDLL("oleaut32")
+user32.GetForegroundWindow.restype = user32.GetWindow.restype = wintypes.HWND
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+for _f in ("IsWindowVisible", "IsIconic", "SetForegroundWindow"):
+    getattr(user32, _f).argtypes = [wintypes.HWND]
+user32.ShowWindow.argtypes = [wintypes.HWND, c_int]
+user32.GetWindowTextW.argtypes = user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, c_int]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, POINTER(wintypes.DWORD)]
+user32.GetWindowRect.argtypes = [wintypes.HWND, POINTER(wintypes.RECT)]
+
+
+class Variant(ctypes.Structure):
+    class _Value(ctypes.Union):
+        _fields_ = [("i", ctypes.c_int32), ("b", ctypes.c_int16), ("d", ctypes.c_double), ("s", c_void_p), ("pad", c_void_p * 2)]
+    _fields_ = [("vt", ctypes.c_uint16), ("r", ctypes.c_uint16 * 3), ("v", _Value)]
+
+
+class Com:
+    """A COM object that is released when Python lets go of it."""
+
+    def __init__(self, pointer):
+        self.p = pointer
+
+    def __del__(self):
+        if self.p:
+            self.call(2)
+
+    def call(self, index, *args):
+        table = ctypes.cast(self.p, POINTER(POINTER(c_void_p)))[0]
+        kinds = [type(a) if isinstance(a, ctypes._SimpleCData) else c_void_p for a in args]
+        return ctypes.WINFUNCTYPE(ctypes.c_long, c_void_p, *kinds)(table[index])(self.p, *args)
+
+    def get(self, index, *args) -> Com:
+        out = c_void_p()
+        code = self.call(index, *args, byref(out))
+        if code < 0:
+            raise OSError(f"UI Automation call {index} failed: {code & 0xFFFFFFFF:#x}")
+        return Com(out.value)
+
+
+def _guid(text: str):
+    raw = (ctypes.c_byte * 16)()
+    ole32.CLSIDFromString(ctypes.c_wchar_p(text), raw)
+    return raw
+
+
+class Reader:
+    """Make and use this on one thread."""
+
+    def __init__(self):
+        ole32.CoInitializeEx(None, 0)
+        out = c_void_p()
+        code = ole32.CoCreateInstance(_guid("{ff48dba4-60ef-4201-aa87-54103eef594e}"), None, 1,
+                                      _guid("{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}"), byref(out))
+        if code < 0:
+            raise OSError(f"UI Automation is not available: {code & 0xFFFFFFFF:#x}")
+        self.uia = Com(out.value)
+        self.cache = self.uia.get(20)
+        for number in WANTED:
+            self.cache.call(3, c_int(number))
+        self.everything = self.uia.get(18)       # the "control view": what a person would call controls
+
+    def _prop(self, element: Com, number: int):
+        v = Variant()
+        if element.call(12, c_int(number), byref(v)) < 0:
+            return None
+        try:
+            if v.vt == 8:
+                return ctypes.wstring_at(v.v.s) if v.v.s else ""
+            return {3: v.v.i, 11: v.v.b != 0, 5: v.v.d}.get(v.vt)
+        finally:
+            oleaut32.VariantClear(byref(v))
+
+    def window(self, hwnd) -> list[Element]:
+        root = self.uia.get(6, wintypes.HWND(hwnd))
+        found = root.get(8, c_int(4), c_void_p(self.everything.p), c_void_p(self.cache.p))
+        if not found.p:
+            return []
+        count = c_int()
+        found.call(3, byref(count))
+        frame = wintypes.RECT()
+        user32.GetWindowRect(hwnd, byref(frame))
+        out = []
+        for i in range(min(count.value, LIMIT)):
+            try:
+                e = self._element(found.get(4, c_int(i)), frame)
+            except OSError:
+                continue            # it went away while we were reading
+            if e:
+                out.append(e)
+        return out
+
+    def _element(self, raw: Com, frame) -> Element | None:
+        role = KINDS.get(self._prop(raw, KIND))
+        if not role or self._prop(raw, OFFSCREEN):
+            return None
+        r = wintypes.RECT()
+        if raw.call(75, byref(r)) < 0:
+            return None
+        box = (max(r.left, frame.left), max(r.top, frame.top), min(r.right, frame.right), min(r.bottom, frame.bottom))
+        if box[2] - box[0] < 3 or box[3] - box[1] < 3:
+            return None
+        name = (self._prop(raw, NAME) or "").strip()
+        if self._prop(raw, PASSWORD):
+            return Element("text", f"{name or 'Password'} (a password box: the user must fill this in)", box)
+        value = self._prop(raw, VALUE) or ""
+        if role in ("document", "edit") and self._prop(raw, READ_ONLY):
+            role, name = "text", name if role == "edit" and name else ""       # a web page, or text that only looks like a box
+        if role in ("image", "text") and not name:
+            return None
+        if role == "slider":
+            number = self._prop(raw, RANGE)
+            value = value or (f"{number:g}" if number is not None else "")
+        elif role not in ("edit", "document", "combobox", "spinner"):
+            value = ""
+        toggled = self._prop(raw, TOGGLED)
+        if self._prop(raw, ENABLED) is False:
+            return Element("text", f"{name} (not available)", box) if name else None
+        state = ("on" if toggled == 1 else "off") if toggled in (0, 1) and role in ("checkbox", "button") else \
+            "selected" if self._prop(raw, SELECTED) else ""
+        return Element(role, name, box, value, state)
+
+
+# --- windows
+
+def _text(hwnd, get=user32.GetWindowTextW) -> str:
+    buf = ctypes.create_unicode_buffer(300)
+    get(hwnd, buf, 300)
+    return buf.value
+
+
+def _owner(hwnd) -> int:
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, byref(pid))
+    return pid.value
+
+
+def windows() -> list[tuple[int, str]]:
+    """Visible windows from the front to the back, leaving out our own."""
+    out, h = [], user32.GetWindow(user32.GetDesktopWindow(), 5)
+    while h:
+        if user32.IsWindowVisible(h) and _owner(h) != os.getpid():
+            r = wintypes.RECT()
+            user32.GetWindowRect(h, byref(r))
+            if r.right - r.left > 1 and r.bottom - r.top > 1:
+                out.append((h, _text(h)))
+        h = user32.GetWindow(h, 2)
+    return out
+
+
+SHELL = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+
+
+def front() -> tuple[int, str, list[int], list[str]]:
+    """The window in use, its title, any menus open on top of it, and the titles of the others."""
+    found = [(h, t) for h, t in windows() if not user32.IsIconic(h) and _text(h, user32.GetClassNameW) not in SHELL]
+    active = user32.GetForegroundWindow()
+    titled = [(h, t) for h, t in found if t]
+    main = next(((h, t) for h, t in titled if h == active), titled[0] if titled else (0, ""))
+    menus = []
+    for h, t in found:
+        if h == main[0]:
+            break
+        if not t and _owner(h) == _owner(main[0]):
+            menus.append(h)
+    return main[0], main[1], menus, list(dict.fromkeys(t for h, t in titled if h != main[0]))[:8]
+
+
+def switch_to(name: str) -> bool:
+    want = name.lower().strip()
+    hits = [h for h, t in windows() if t and want and (want in t.lower() or t.lower().endswith(want))]
+    if not hits:
+        return False
+    if user32.IsIconic(hits[0]):
+        user32.ShowWindow(hits[0], 9)
+    # Windows only lets a program change the front window just after input, so press and release Alt.
+    user32.keybd_event(0x12, 0, 0, 0)
+    user32.SetForegroundWindow(hits[0])
+    user32.keybd_event(0x12, 0, 2, 0)
+    return True
+
+
+WEB = re.compile(r"^(https?://)?([\w-]+\.)+[a-z]{2,}(/\S*)?$", re.I)
+
+
+def web_address(name: str) -> str:
+    """The address, if this names a website; never any other kind of link or file."""
+    name = name.strip()
+    if not WEB.match(name) or re.search(r"\.(exe|bat|cmd|com|msi|ps1|vbs|js|scr|lnk|txt|docx?|xlsx?|pdf|png|jpe?g)$", name, re.I):
+        return ""
+    return name if name.lower().startswith("http") else "https://" + name
+
+
+def physical_cores() -> int:
+    try:
+        out = subprocess.run(["wmic", "cpu", "get", "NumberOfCores", "/value"], capture_output=True, text=True,
+                             timeout=4, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+        if n := sum(int(x) for x in re.findall(r"=(\d+)", out)):
+            return n
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+class Eyes:
+    """What the text session sees and opens programs with."""
+
+    def __init__(self):
+        self.reader = None
+
+    def read(self):
+        from .reader import Page, lay_out
+        if not self.reader:
+            self.reader = Reader()
+        hwnd, title, menus, others = front()
+        if not hwnd:
+            return Page("", text="Window: Desktop (no program is open)")
+        open_menus = [e for m in menus for e in self.reader.window(m)]
+        # An open menu covers what is behind it, so only the menu can be used.
+        page = lay_out(title, open_menus if len(open_menus) > 1 else self.reader.window(hwnd), others)
+        return page
+
+    async def open(self, name: str, hands) -> str:
+        import asyncio
+        import webbrowser
+        if not name:
+            return "nothing to open"
+        if switch_to(name):
+            return ""
+        if address := web_address(name):
+            webbrowser.open(address)
+            return ""
+        if "\\" in name or "/" in name or len(name) > 60:
+            return f"“{name}” is not the name of a program"
+        await hands.press("win")           # the Start menu finds programs by name
+        await asyncio.sleep(0.7)
+        await hands.type(name)
+        await asyncio.sleep(1.0)
+        await hands.press("enter")
+        return ""

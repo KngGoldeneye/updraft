@@ -189,6 +189,11 @@ class Button(QAbstractButton):
         elif self.icon_name == "close":
             p.drawLine(QPointF(-4.5, -4.5), QPointF(4.5, 4.5))
             p.drawLine(QPointF(4.5, -4.5), QPointF(-4.5, 4.5))
+        elif self.icon_name == "models":          # two sliders: a choice between settings
+            for y, knob in ((-4, 3), (4, -3)):
+                p.drawLine(QPointF(-7.5, y), QPointF(7.5, y))
+                p.setBrush(ink)
+                p.drawEllipse(QPointF(knob, y), 2.4, 2.4)
         elif self.icon_name == "mic":
             p.drawRoundedRect(QRectF(-3.2, -8.5, 6.4, 11), 3.2, 3.2)
             arc = QPainterPath(QPointF(-6.5, -1))

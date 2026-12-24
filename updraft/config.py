@@ -26,6 +26,7 @@ class Config:
     base_url: str = ""
     effort: str = "none"          # reasoning effort, OpenAI Responses only
     fast: bool = False            # OpenAI "fast" service tier: quicker, costs more
+    read: bool = False            # read windows as text instead of looking at pictures (Windows only)
     coords: str = "auto"          # auto | pixel | 1000 (grid some models are trained on)
     cursor: str = "fast"
     fps: float = 10.0

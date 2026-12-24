@@ -186,10 +186,11 @@ class Bar(QWidget):
     stop = Signal()
     mic = Signal(bool)
     moved = Signal()
+    models = Signal()
     EDGE = 14            # room for the shadow
     PROMPT = "What should I do?"
 
-    def __init__(self, screen, has_mic: bool, see_through: bool = True):
+    def __init__(self, screen, has_mic: bool, see_through: bool = True, can_change_model: bool = False):
         super().__init__(None, TOP)
         self.see_through = see_through
         self.setWindowTitle("Updraft")
@@ -214,11 +215,13 @@ class Bar(QWidget):
         self.mic_btn.setCheckable(True)
         self.mic_btn.setVisible(has_mic)
         self.mic_btn.toggled.connect(self._mic)
+        self.models_btn = self._button("", self.models.emit, kind="bare", icon="models", tip="Change the AI model", color=DUSK)
+        self.models_btn.setVisible(can_change_model)
         close = self._button("", self.close, kind="bare", icon="close", tip="Quit Updraft", color=DUSK)
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        for item in (self.ribbon, self.entry, self.mic_btn, self.go, self.stop_btn, close):
+        for item in (self.ribbon, self.entry, self.mic_btn, self.go, self.stop_btn, self.models_btn, close):
             row.addWidget(item)
 
         self.review = QWidget()
@@ -250,7 +253,7 @@ class Bar(QWidget):
         box.addLayout(row)
 
         self.countdown = QTimer(self, interval=1000, timeout=self._tick)
-        self._left, self._grab, self._where = 0, None, screen
+        self._left, self._grab, self._where, self._then = 0, None, screen, None
         self._refresh()
         self.adjustSize()
         g = screen.availableGeometry()
@@ -300,9 +303,21 @@ class Bar(QWidget):
             self.submitted.emit(text)
 
     def _answer(self, allow):
+        then, self._then = self._then, None
         self.end_review()
         self.release_focus()
-        self.answered.emit(allow)
+        if then:
+            then(allow)
+        else:
+            self.answered.emit(allow)
+
+    def confirm(self, title, detail, no, yes, then):
+        """A question of the app's own, rather than about something the agent wants to do."""
+        self._then = then
+        self.deny.setText(no)
+        self.allow.setText(yes)
+        self._show_question(title, detail)
+        self.status("Waiting for your answer")
 
     def release_focus(self):
         """Hand the keyboard back to the app the user was in."""
@@ -312,16 +327,26 @@ class Bar(QWidget):
             self.show()
 
     def ask(self, what, why, seconds):
-        self.what.setText(_esc(what[0].upper() + what[1:]) + "?")
+        self._then = None
+        self.deny.setText("Don’t")
+        self.allow.setText("Allow")
         self._why = why[0].upper() + why[1:]
         self._left = int(seconds)
+        self._show_question(what[0].upper() + what[1:] + "?", "")
         self._tick()
-        self.review.show()
-        self.ribbon.set("ask")
-        self._asking = True
         self.status("Waiting for your answer")
         self._refit()
         self.countdown.start()
+
+    def _show_question(self, title, detail):
+        self.what.setText(_esc(title))
+        self.why.setText(_esc(detail))
+        for b in (self.deny, self.allow):
+            b.updateGeometry()
+        self.review.show()
+        self.ribbon.set("ask")
+        self._asking = True
+        self._refit()
 
     def _tick(self):
         self.why.setText(f"{_esc(self._why)}.<br>No answer in {max(0, self._left)} seconds means no.")

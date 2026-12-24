@@ -10,6 +10,9 @@ from .control import Guard, Hands
 from .screen import Screen
 
 
+CHANGE_MODEL = 77        # run_ui's answer when the user wants the model picker
+
+
 class Engine:
     """Runs the session on its own event loop thread. Public methods are safe from any thread."""
 
@@ -32,6 +35,10 @@ class Engine:
                 from .voice import Player
                 player = Player(RATE)
             self.session = RealtimeSession(self.cfg, self.screen, hands, self.emit, player)
+        elif self.cfg.read:
+            from .text_session import TextSession
+            from .windows import Eyes
+            self.session = TextSession(self.cfg, self.screen, hands, self.emit, Eyes())
         else:
             from .session import Session
             self.session = Session(self.cfg, self.screen, hands, self.emit)
@@ -85,15 +92,32 @@ class Engine:
     def listen(self, on: bool):
         if self.mic:
             self.mic.on = on
+        elif on:
+            threading.Thread(target=self._first_listen, daemon=True).start()
+
+    def _first_listen(self):
+        """Voice is set up, and downloaded if need be, only once someone wants to talk."""
+        try:
+            self._start_voice()
+            self.mic.on = True
+            self.emit("hearing")
+        except Exception as e:
+            self.emit("no_voice", text=str(e))
+
+    def can_listen(self) -> bool:
+        from .voice import available
+        return bool(self.mic) or (self.cfg.protocol != "realtime" and available())
 
     def quit(self):
         self.listen(False)
         self.stop()
         self.guard.stop()
         self.screen.stop()
+        if self.mic:
+            self.mic.close()
 
 
-def run_ui(cfg: Config, request: str = "") -> int:
+def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> int:
     from PySide6.QtCore import QRectF
     from PySide6.QtWidgets import QApplication
 
@@ -106,7 +130,7 @@ def run_ui(cfg: Config, request: str = "") -> int:
     engine.start()
     where = screen_for(engine.screen.monitor)
     layered = can_overlay()
-    bar = Bar(where, bool(engine.mic), layered)
+    bar = Bar(where, engine.can_listen(), layered, can_change_model)
     overlay = Overlay(where) if layered else None
     if overlay:
         overlay.show()
@@ -163,6 +187,9 @@ def run_ui(cfg: Config, request: str = "") -> int:
             bar.status("Listening…", "listen")
         elif kind == "yield":
             bar.status("You have the mouse. I’ll wait.", "wait")
+        elif kind == "no_voice":
+            bar.mic_btn.setChecked(False)
+            bar.status(d["text"])
         elif kind == "draw" and overlay:
             overlay.draw(a)
         elif kind == "review":
@@ -185,7 +212,25 @@ def run_ui(cfg: Config, request: str = "") -> int:
     bar.submitted.connect(engine.submit)
     bar.answered.connect(engine.answer)
     bar.stop.connect(engine.stop)
-    bar.mic.connect(engine.listen)
+
+    def listen(on):
+        from . import voice
+        if not on or engine.mic or voice.have_model():
+            engine.listen(on)
+            return
+        bar.mic_btn.setChecked(False)
+
+        def answer(yes):
+            if yes:
+                bar.mic_btn.blockSignals(True)
+                bar.mic_btn.setChecked(True)
+                bar.mic_btn.blockSignals(False)
+                engine.listen(True)
+        bar.confirm("Download speech recognition?", "310 MB, once. It understands English and runs on this computer, "
+                    "so your voice stays here.", "Not now", "Download", answer)
+
+    bar.mic.connect(listen)
+    bar.models.connect(lambda: app.exit(CHANGE_MODEL))
     bar.moved.connect(mask)
     bar.show()
     mask()
@@ -194,7 +239,12 @@ def run_ui(cfg: Config, request: str = "") -> int:
     if request:
         engine.submit(request)
     code = app.exec()
+    bus.event.disconnect(on_event)
     engine.quit()
+    for window in (bar, overlay):
+        if window:
+            window.hide()
+            window.deleteLater()
     return code
 
 

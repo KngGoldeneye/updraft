@@ -1,0 +1,160 @@
+"""Run on a real Windows desktop (GitHub Actions): reads real programs through UI Automation
+and carries out requests with the real quick model. Prints everything; exits 1 on failure."""
+import os
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+import zipfile
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+sys.stderr = sys.stdout
+os.environ.setdefault("QT_QPA_PLATFORM", "windows")
+root = Path(__file__).resolve().parent.parent
+work = Path(os.environ.get("RUNNER_TEMP", ".")) / "updraft"
+(root / "screens").mkdir(exist_ok=True)
+os.environ["LOCALAPPDATA"] = str(work)
+
+from updraft import app as application  # noqa: E402
+from updraft import launch, models, windows  # noqa: E402
+from updraft.config import Config  # noqa: E402
+
+failures = []
+
+
+def shot(name):
+    import mss
+    import mss.tools
+    with mss.mss() as s:
+        im = s.grab(s.monitors[1])
+        mss.tools.to_png(im.rgb, im.size, output=str(root / "screens" / f"{name}.png"))
+
+
+def check(name, good, detail=""):
+    print(("PASS " if good else "FAIL ") + name, detail)
+    if not good:
+        failures.append(name)
+
+
+def look(tag):
+    started = time.time()
+    page = windows.Eyes().read()
+    print(f"--- {tag}: {len(page.items)} things in {time.time() - started:.2f}s\n{page.text}\n---")
+    return page
+
+
+class App:
+    """Updraft without its window: the engine, the session and a real model."""
+
+    def __init__(self, model):
+        self.events = []
+        self.engine = application.Engine(Config(backend="custom", base_url=model.url + "/v1", model="quick", read=True,
+                                                fps=5, hotkey=""), lambda k, **d: self.events.append((k, d))).start()
+
+    def ask(self, text, limit=90, allow=True):
+        self.events.clear()
+        began = time.time()
+        self.engine.submit(text)
+        while time.time() - began < limit:
+            names = [k for k, _ in self.events]
+            if "review" in names and "review_over" not in names:
+                self.engine.answer(allow)
+            if "busy" in names and names[-1] == "idle":
+                break
+            time.sleep(0.05)
+        did = [d["action"].brief() for k, d in self.events if k == "act"]
+        said = [d["action"].text for k, d in self.events if k == "say"] + [d["text"] for k, d in self.events if k == "error"]
+        print(f"ASK {text!r}: {time.time() - began:.1f}s did={did} said={said}")
+        return did
+
+
+def main():
+    print("windows:", windows.windows())
+    print("cores:", windows.physical_cores(), "memory:", round(models.total_memory(), 1))
+    shot("0-start")
+
+    target = subprocess.Popen([sys.executable, str(root / "tests" / "target.py")], stdout=subprocess.PIPE, text=True)
+    state = []
+    threading.Thread(target=lambda: [state.append(line) for line in target.stdout], daemon=True).start()
+    time.sleep(4)
+    windows.switch_to("Target")
+    time.sleep(1)
+    page = look("our own test app")
+    check("reads buttons", {"Apply", "Send"} <= set(page.items))
+
+    notepad = subprocess.Popen(["notepad.exe"])
+    time.sleep(5)
+    windows.switch_to("Notepad")
+    time.sleep(1)
+    page = look("Notepad")
+    shot("1-notepad")
+    check("reads Notepad", len(page.items) >= 3 and any(e.role in ("document", "edit") for e in page.items.values()))
+
+    model = models.MODELS["quick"]
+    began = time.time()
+    launch.download(model, lambda p: None)
+    check("downloads the model", models.have(model), f"{time.time() - began:.0f}s")
+    tools = work / "engine"
+    if not tools.exists():
+        archive = work / "engine.zip"
+        urllib.request.urlretrieve("https://github.com/ggml-org/llama.cpp/releases/download/b13681/"
+                                   "llama-b13681-bin-win-vulkan-x64.zip", archive)
+        zipfile.ZipFile(archive).extractall(tools)
+    os.environ["UPDRAFT_ENGINE"] = str(next(tools.rglob("llama-server.exe")))
+    print("engine settings:", launch._share_the_computer(Path(os.environ["UPDRAFT_ENGINE"])))
+    began = time.time()
+    server = launch.LocalModel(models.path(model)).start()
+    os.environ["UPDRAFT_API_KEY"] = server.key
+    print(f"engine up in {time.time() - began:.1f}s")
+    try:
+        updraft = App(server)
+        time.sleep(12)      # the warm-up
+
+        updraft.ask("type hello from Updraft")
+        time.sleep(1)
+        shot("2-typed")
+        text = look("Notepad after typing").text
+        check("types in Notepad", "hello from Updraft".lower() in text.lower())
+
+        windows.switch_to("Target")
+        time.sleep(1)
+        updraft.ask("press Apply")
+        check("presses a named button", state and '"Apply"' in state[-1], state[-1:] and state[-1].strip())
+        updraft.ask("Send it", allow=False)
+        check("does not send without a yes", state and '"Send"' not in state[-1])
+
+        updraft.ask("open Calculator")
+        time.sleep(4)
+        shot("3-calculator")
+        page = look("Calculator")
+        check("opens a program", "calc" in page.title.lower())
+        updraft.ask("work out seven times eight")
+        time.sleep(1)
+        shot("4-calculated")
+        check("uses Calculator", "56" in look("Calculator after").text)
+
+        updraft.ask("open Settings")
+        time.sleep(4)
+        shot("5-settings")
+        page = look("Settings")
+        check("reads Settings", len(page.items) > 5)
+        updraft.engine.quit()
+    finally:
+        server.stop()
+        print((launch.data_dir() / "x86.log").read_text(errors="replace")[-1500:] if (launch.data_dir() / "x86.log").exists() else "")
+        notepad.kill()
+        target.kill()
+
+
+try:
+    main()
+except Exception:
+    traceback.print_exc()
+    shot("error")
+    failures.append("crashed")
+print("FAILED: " + ", ".join(failures) if failures else "ALL GOOD")
+sys.stdout.flush()
+os._exit(1 if failures else 0)

@@ -1,7 +1,8 @@
 """The AI models people can choose from, and what is on this computer.
 
-Nothing here is downloaded until it is chosen. Smaller models were tried and left out:
-Qwen3.5 0.8B clicked the right thing in 1 of 10 test requests.
+Nothing here is downloaded until it is chosen. `score` is how many of 20 test requests (made up
+after the design was settled, on windows it had not seen) got the right first step.
+Tried and left out: Qwen3.5 0.8B (10 of 20) and Gemma 4 E2B (15 of 20, for a 3.1 GB download).
 """
 from __future__ import annotations
 
@@ -17,28 +18,23 @@ from pathlib import Path
 class Model:
     key: str
     name: str              # what people see
-    full_name: str         # what the makers call it; also sent to the engine
+    full_name: str         # what its makers call it
     about: str
+    score: int
     memory: float          # GB in use while it runs
-    max_side: int          # longest side of the screen image it is given
-    files: dict            # name: (sha256, size)
-    repo: str = "ai/qwen3-vl"
-
-    @property
-    def size(self) -> int:
-        return sum(size for _, size in self.files.values())
+    size: int
+    sha256: str
+    url: str
 
 
+HOST = "https://huggingface.co/unsloth"
 MODELS = {m.key: m for m in (
-    Model("2b", "Small", "Qwen3-VL 2B", "@A2@", 3, 1280, {
-        "model.gguf": ("e5a6163efa0760ccf173d10d933d8ddc73f4c892f3b39ec5f281c999a1c9c8be", 1129709248),
-        "mmproj.gguf": ("cd5a851d3928697fa1bd76d459d2cc409b6cf40c9d9682b2f5c8e7c6a9f9630f", 819395232)}),
-    Model("4b", "Medium", "Qwen3-VL 4B", "@A4@", 6, 1280, {
-        "model.gguf": ("a5563711a524defc06d67438a497ce4ba9a0fb126f28456a9f207e2ad104eb75", 2546342176),
-        "mmproj.gguf": ("1b9f4e92f0fbda14d7d7b58baed86039b8a980fe503d9d6a9393f25c0028f1fc", 836180640)}),
-    Model("8b", "Large", "Qwen3-VL 8B", "@A8@", 9, 1280, {
-        "model.gguf": ("e3d1a6e87c5cb31e054f2c3bc0dd82ffde052f613de5eef3665b7bd33c9b703e", 5148699488),
-        "mmproj.gguf": ("d406d03ebabefdef86a2c86bf0c1b65f9e046f7a81c218f25de4931b46a07fc4", 1159030336)}),
+    Model("quick", "Quick", "Qwen3.5 2B", "Best for most computers. Good at short, clear requests.", 16, 2.8, 1280835840,
+          "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+          f"{HOST}/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf"),
+    Model("careful", "Careful", "Qwen3.5 4B", "Makes fewer mistakes, but takes over twice as long.", 18, 5.9, 2740937888,
+          "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+          f"{HOST}/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf"),
 )}
 
 
@@ -47,32 +43,31 @@ def data_dir() -> Path:
     return Path(base) / "Updraft"
 
 
-def folder(model: Model) -> Path:
-    return data_dir() / "models" / model.key
+def path(model: Model) -> Path:
+    return data_dir() / "models" / f"{model.key}.gguf"
 
 
-def missing(model: Model) -> list[str]:
-    where = folder(model)
-    return [n for n, (_, size) in model.files.items()
-            if not (where / n).is_file() or (where / n).stat().st_size != size]
+def have(model: Model) -> bool:
+    return path(model).is_file() and path(model).stat().st_size == model.size
 
 
 def to_download(model: Model) -> int:
     """Bytes still to fetch, counting what an interrupted download already saved."""
-    left = 0
-    for name in missing(model):
-        part = folder(model) / (name + ".part")
-        left += model.files[name][1] - min(part.stat().st_size if part.exists() else 0, model.files[name][1])
-    return left
-
-
-def on_disk(model: Model) -> int:
-    where = folder(model)
-    return sum(f.stat().st_size for f in where.iterdir()) if where.is_dir() else 0
+    if have(model):
+        return 0
+    part = path(model).with_suffix(".part")
+    return max(0, model.size - (part.stat().st_size if part.exists() else 0))
 
 
 def remove(model: Model):
-    shutil.rmtree(folder(model), ignore_errors=True)
+    path(model).unlink(missing_ok=True)
+    path(model).with_suffix(".part").unlink(missing_ok=True)
+
+
+def old_files() -> list[Path]:
+    """The 3.4 GB picture-reading model from version 0.2, which nothing uses any more."""
+    where = data_dir() / "models"
+    return [where / (n + end) for n in ("model.gguf", "mmproj.gguf") for end in ("", ".part") if (where / (n + end)).is_file()]
 
 
 def free_space() -> int:
@@ -99,7 +94,7 @@ def total_memory() -> float:
 
 
 def suggested() -> Model:
-    return MODELS["2b"] if 0 < total_memory() < 7.5 else MODELS["4b"]
+    return MODELS["quick"]
 
 
 # --- the choice
@@ -114,17 +109,3 @@ def chosen() -> Model | None:
 def choose(model: Model):
     data_dir().mkdir(parents=True, exist_ok=True)
     (data_dir() / "settings.json").write_text(json.dumps({"model": model.key}), "utf-8")
-
-
-def adopt_old_download():
-    """Version 0.2 kept its one model directly in the models folder."""
-    old, model = data_dir() / "models", MODELS["4b"]
-    if not any((old / (n + end)).is_file() for n in model.files for end in ("", ".part")):
-        return
-    folder(model).mkdir(parents=True, exist_ok=True)
-    for name in model.files:
-        for end in ("", ".part"):
-            if (old / (name + end)).is_file():
-                (old / (name + end)).replace(folder(model) / (name + end))
-    if not chosen():
-        choose(model)

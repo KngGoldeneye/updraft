@@ -28,7 +28,7 @@ class HttpBrain:
     async def close(self):
         await self.http.aclose()
 
-    def request(self, system: str, history: list[dict]) -> tuple[str, dict]:
+    def request(self, system: str, history: list[dict], extra: dict | None = None) -> tuple[str, dict]:
         c = self.cfg
         if c.protocol == "responses":
             items = []
@@ -50,10 +50,10 @@ class HttpBrain:
             else:
                 content = m["text"]
             messages.append({"role": m["role"], "content": content})
-        return c.url + "/chat/completions", {"model": c.model_name, "messages": messages, "stream": True}
+        return c.url + "/chat/completions", {"model": c.model_name, "messages": messages, "stream": True, **(extra or {})}
 
-    async def stream(self, system: str, history: list[dict]) -> AsyncIterator[str]:
-        url, body = self.request(system, history)
+    async def stream(self, system: str, history: list[dict], extra: dict | None = None) -> AsyncIterator[str]:
+        url, body = self.request(system, history, extra)
         for attempt in range(3):
             started = False
             try:

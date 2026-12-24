@@ -1,0 +1,23 @@
+name: Windows
+on:
+  push:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -q ".[voice,dev]"
+      - run: pytest -q tests/test_units.py tests/test_launch.py tests/test_reader.py
+      - name: Read and drive real windows
+        shell: bash
+        run: python tests/windows_live.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: screens, path: "screens/*", if-no-files-found: ignore}

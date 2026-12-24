@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import ssl
@@ -55,43 +56,37 @@ def _trust() -> ssl.SSLContext:
 
 
 def download(model: Model, report, cancelled=lambda: False, transport=None):
-    """Fetch what this model still needs. Interrupted downloads carry on where they stopped."""
-    folder = models.folder(model)
-    folder.mkdir(parents=True, exist_ok=True)
-    need, todo = models.missing(model), models.to_download(model)
+    """Fetch the model. Interrupted downloads carry on where they stopped."""
+    if models.have(model):
+        return
+    where = models.path(model)
+    where.parent.mkdir(parents=True, exist_ok=True)
+    todo = models.to_download(model)
     if models.free_space() < todo + 500_000_000:
         raise SetupError(f"There is not enough free disk space. This model needs {todo / 1e9 + 0.5:.1f} GB more.")
-    done = sum(size for n, (_, size) in model.files.items() if n not in need)
+    part = where.with_suffix(".part")
     with httpx.Client(follow_redirects=True, timeout=30, transport=transport, verify=_trust()) as http:
-        for name in need:
-            part = folder / (name + ".part")
-            _fetch(http, model, name, part, lambda got: report((done + got) / model.size), cancelled)
-            report(None)       # checking
-            sha, size = model.files[name]
-            with open(part, "rb") as f:
-                good = hashlib.file_digest(f, "sha256").hexdigest() == sha
-            if not good:
-                part.unlink()
-                raise SetupError("The download was damaged. Please try again.")
-            part.replace(folder / name)
-            done += size
+        _fetch(http, model, part, lambda got: report(got / model.size), cancelled)
+    report(None)       # checking
+    with open(part, "rb") as f:
+        good = hashlib.file_digest(f, "sha256").hexdigest() == model.sha256
+    if not good:
+        part.unlink()
+        raise SetupError("The download was damaged. Please try again.")
+    part.replace(where)
 
 
-def _fetch(http, model: Model, name, part: Path, report, cancelled):
-    sha, size = model.files[name]
+def _fetch(http, model: Model, part: Path, report, cancelled):
     failures = 0
     while True:
         got = part.stat().st_size if part.exists() else 0
-        if got > size:
+        if got > model.size:
             part.unlink()
             got = 0
-        if got == size:
+        if got == model.size:
             return
         try:
-            token = http.get("https://auth.docker.io/token", params={
-                "service": "registry.docker.io", "scope": f"repository:{model.repo}:pull"}).raise_for_status().json()["token"]
-            headers = {"Authorization": f"Bearer {token}", "Range": f"bytes={got}-"}
-            with http.stream("GET", f"https://registry-1.docker.io/v2/{model.repo}/blobs/sha256:{sha}", headers=headers) as r:
+            with http.stream("GET", model.url, headers={"Range": f"bytes={got}-"}) as r:
                 r.raise_for_status()
                 if r.status_code != 206:
                     got = 0         # the server ignored the range, so start over
@@ -103,8 +98,8 @@ def _fetch(http, model: Model, name, part: Path, report, cancelled):
                         got += len(chunk)
                         failures = 0
                         report(got)
-        except (httpx.HTTPError, ValueError, KeyError) as e:
-            log.warning("download of %s interrupted at %d: %r", name, got, e)
+        except httpx.HTTPError as e:
+            log.warning("download of %s interrupted at %d: %r", model.key, got, e)
             failures += 1
             if failures >= 5:
                 raise SetupError("The download stopped. Check your internet connection and try again; "
@@ -120,8 +115,8 @@ def _fetch(http, model: Model, name, part: Path, report, cancelled):
 class LocalModel:
     """llama.cpp's server, reachable only from this computer and only with this run's key."""
 
-    def __init__(self, folder: Path):
-        self.folder, self.key, self.proc, self._job = folder, secrets.token_hex(16), None, None
+    def __init__(self, file: Path):
+        self.file, self.key, self.proc, self._job = file, secrets.token_hex(16), None, None
 
     def start(self, cancelled=lambda: False, patience=300):
         choices = [e for e in engines() if e.is_file()]
@@ -141,11 +136,12 @@ class LocalModel:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        args = [str(exe), "-m", str(self.folder / "model.gguf"), "--mmproj", str(self.folder / "mmproj.gguf"),
-                "--host", "127.0.0.1", "--port", str(port), "-c", "8192", "-np", "1", "--no-ui"]
+        args = [str(exe), "-m", str(self.file), "--host", "127.0.0.1", "--port", str(port), "-c", "8192",
+                "-np", "1", "--no-ui", "--reasoning-budget", "0", *_share_the_computer(exe)]
         # The key goes through the environment, where other users cannot read it from the process list.
         env = {**os.environ, "LLAMA_API_KEY": self.key}
-        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        # Below normal priority: whatever the person is doing always goes first.
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
         with open(data_dir() / f"{exe.parent.name}.log", "wb") as out:
             self.proc = subprocess.Popen(args, env=env, cwd=exe.parent, stdin=subprocess.DEVNULL,
                                          stdout=out, stderr=out, creationflags=flags)
@@ -173,6 +169,28 @@ class LocalModel:
                 self.proc.wait(5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+
+
+REAL_GPU = re.compile(r"nvidia|geforce|quadro|\brtx\b|radeon (rx|pro)|\barc\b.*\b[ab]\d{3}", re.I)
+
+
+def _share_the_computer(exe: Path) -> list[str]:
+    """Settings that leave the computer usable while the model thinks."""
+    cores = os.cpu_count() or 2
+    if sys.platform == "win32":
+        from .windows import physical_cores
+        cores = physical_cores()
+    args = ["-t", str(max(1, min(cores - 1, 8)))]         # always leave a core alone
+    try:
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        found = subprocess.run([str(exe), "--list-devices"], capture_output=True, text=True, timeout=15, creationflags=flags)
+        devices = found.stdout + found.stderr
+    except (OSError, subprocess.SubprocessError):
+        devices = ""
+    if not REAL_GPU.search(devices):
+        # Graphics built into the processor also draw the desktop; using them makes everything stutter.
+        args += ["--device", "none"]
+    return args
 
 
 def _die_with_us(proc):
@@ -223,7 +241,7 @@ def prepare(ask: bool) -> tuple[Model, LocalModel] | None:
 
     def work(model: Model):
         try:
-            if models.missing(model):
+            if not models.have(model):
                 news.text.emit(f"Downloading {model.full_name}", "This happens once. You can close this and carry on later.")
                 shown = [-1]
 
@@ -235,7 +253,7 @@ def prepare(ask: bool) -> tuple[Model, LocalModel] | None:
                 download(model, report, stop.is_set)
             news.progress.emit(-1)
             news.text.emit(f"Starting {model.full_name}", "It runs on this computer, so nothing on your screen leaves it.")
-            result.append((model, LocalModel(models.folder(model)).start(stop.is_set)))
+            result.append((model, LocalModel(models.path(model)).start(stop.is_set)))
             news.ready.emit()
         except Cancelled:
             pass
@@ -298,22 +316,21 @@ def main(argv=None) -> int:
     engine = None
     ask = "--choose" in argv
     try:
-        models.adopt_old_download()
         from . import config
         from .app import CHANGE_MODEL, run_ui
         while True:
             before = models.chosen()
             ready = prepare(ask)
             if not ready:
-                if not (ask and before and not models.missing(before)):
+                if not (ask and before and models.have(before)):
                     return 0
                 models.choose(before)      # changed their mind: carry on with the model they had
                 ask = False
                 continue
             model, engine = ready
             os.environ["UPDRAFT_API_KEY"] = engine.key
-            code = run_ui(config.load({"backend": "custom", "base_url": engine.url + "/v1", "coords": "1000",
-                                       "model": model.full_name, "max_side": model.max_side}), can_change_model=True)
+            code = run_ui(config.load({"backend": "custom", "base_url": engine.url + "/v1", "read": True,
+                                       "model": model.full_name, "fps": 5.0}), can_change_model=True)
             engine.stop()
             if code != CHANGE_MODEL:
                 return code

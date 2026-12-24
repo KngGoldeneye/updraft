@@ -68,7 +68,7 @@ class Desk:
     def until(self, test, limit=8):
         end = time.time() + limit
         while not test():
-            assert time.time() < end, f"timed out; state={self.state if self.lines else None} events={[k for k, _ in self.events]}"
+            assert time.time() < end, f"timed out; state={self.state if self.lines else None} events={self.events}"
             time.sleep(0.01)
 
     @property
