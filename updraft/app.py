@@ -239,7 +239,7 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
             bar.status("You have the mouse. I’ll wait.", "wait")
         elif kind == "no_voice":
             bar.mic_btn.setChecked(False)
-            bar.status(d["text"])
+            caption(d["text"])          # in full above the bar, which has room for only a few words
         elif kind == "draw" and overlay:
             overlay.draw(a)
         elif kind == "review":
