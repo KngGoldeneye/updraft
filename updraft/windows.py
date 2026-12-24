@@ -352,7 +352,7 @@ class Eyes:
     async def open(self, name: str) -> str:
         if not name:
             return "nothing to open"
-        before = user32.GetForegroundWindow()
+        before = dict(windows())
         if switch_to(name):
             return ""
         if address := web_address(name):
@@ -363,10 +363,14 @@ class Eyes:
             if not found:
                 return f"there is no program called “{name}” on this computer"
             os.startfile("shell:AppsFolder\\" + self._programs[found])
-        for _ in range(80):                 # wait for its window, up to eight seconds
+        for _ in range(100):                # wait for its window, up to ten seconds
             await asyncio.sleep(0.1)
-            now = user32.GetForegroundWindow()
-            if now and now != before and _owner(now) != os.getpid() and _usable(now):
+            # A new window, or one that now says something else, such as a browser with a new tab.
+            fresh = [h for h, t in windows() if before.get(h) != t and _usable(h) and not _behind(h)]
+            if fresh:
                 await asyncio.sleep(0.6)
+                if user32.GetForegroundWindow() not in fresh:
+                    bring_forward(fresh[0])         # Windows sometimes opens things behind what you are using
+                    await asyncio.sleep(0.4)
                 return ""
         return f"{name} was started but no window has appeared yet"

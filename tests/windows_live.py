@@ -157,10 +157,10 @@ def main():
         time.sleep(5)
         shot("7-web")
         check("goes to a website", "example domain" in look("example.com").text.lower())
-        updraft.ask("open the more information link")
+        updraft.ask("open the learn more link")
         time.sleep(4)
         shot("8-link")
-        look("after the link")
+        check("follows a link", "iana" in look("after the link").text.lower())
         updraft.engine.quit()
     finally:
         server.stop()
