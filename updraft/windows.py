@@ -32,9 +32,10 @@ LIMIT = 1500         # elements looked at in one window
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 ole32 = ctypes.WinDLL("ole32")
 oleaut32 = ctypes.WinDLL("oleaut32")
+dwmapi = ctypes.WinDLL("dwmapi")
 user32.GetForegroundWindow.restype = user32.GetWindow.restype = wintypes.HWND
 user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
-for _f in ("IsWindowVisible", "IsIconic", "SetForegroundWindow"):
+for _f in ("IsWindowVisible", "IsWindowEnabled", "IsIconic", "SetForegroundWindow"):
     getattr(user32, _f).argtypes = [wintypes.HWND]
 user32.ShowWindow.argtypes = [wintypes.HWND, c_int]
 user32.GetWindowTextW.argtypes = user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, c_int]
@@ -188,19 +189,52 @@ def windows() -> list[tuple[int, str]]:
 SHELL = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
 
 
+def _program(hwnd) -> str:
+    """The program's file name, for windows that have no title."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    process = kernel32.OpenProcess(0x1000, False, _owner(hwnd))
+    if not process:
+        return ""
+    try:
+        buf, size = ctypes.create_unicode_buffer(500), wintypes.DWORD(500)
+        kernel32.QueryFullProcessImageNameW(wintypes.HANDLE(process), 0, buf, byref(size))
+        return Path(buf.value).stem
+    finally:
+        kernel32.CloseHandle(wintypes.HANDLE(process))
+
+
+def _usable(hwnd) -> bool:
+    if user32.IsIconic(hwnd) or _text(hwnd, user32.GetClassNameW) in SHELL:
+        return False
+    hidden = c_int()
+    dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 14, byref(hidden), 4)      # on another virtual desktop, say
+    r = wintypes.RECT()
+    user32.GetWindowRect(hwnd, byref(r))
+    return not hidden.value and r.right - r.left > 40 and r.bottom - r.top > 20
+
+
+def _behind(hwnd) -> int:
+    """For a bubble or tip that floats over a window without blocking it: that window."""
+    owner = user32.GetWindow(hwnd, 4)
+    return owner if owner and user32.IsWindowVisible(owner) and user32.IsWindowEnabled(owner) and _usable(owner) else 0
+
+
 def front() -> tuple[int, str, list[int], list[str]]:
     """The window in use, its title, any menus open on top of it, and the titles of the others."""
-    found = [(h, t) for h, t in windows() if not user32.IsIconic(h) and _text(h, user32.GetClassNameW) not in SHELL]
+    found = [(h, t) for h, t in windows() if _usable(h)]
     active = user32.GetForegroundWindow()
-    titled = [(h, t) for h, t in found if t]
-    main = next(((h, t) for h, t in titled if h == active), titled[0] if titled else (0, ""))
+    main = active if any(h == active for h, _ in found) else next((h for h, t in found if t and not _behind(h)), 0)
     menus = []
+    if main and _text(main, user32.GetClassNameW) != "#32768" and (under := _behind(main)):
+        main = under
     for h, t in found:
-        if h == main[0]:
+        if h == main:
             break
-        if not t and _owner(h) == _owner(main[0]):
+        if not t and _owner(h) == _owner(main):
             menus.append(h)
-    return main[0], main[1], menus, list(dict.fromkeys(t for h, t in titled if h != main[0]))[:8]
+    title = (_text(main) or _program(main)) if main else ""
+    return main, title, menus, list(dict.fromkeys(t for h, t in found if t and h != main and not _behind(h)))[:8]
 
 
 def bring_forward(hwnd):
@@ -295,7 +329,13 @@ class Eyes:
             time.sleep(0.25)
         # An open menu covers what is behind it, so only the menu can be used.
         choices = [e for m in self.menus for e in self.reader.window(m)]
-        return lay_out(title, choices if len(choices) > 1 else self.reader.window(self.hwnd), others)
+        if len(choices) < 2:
+            for _ in range(4):
+                choices = self.reader.window(self.hwnd)
+                if len(choices) > 4:
+                    break
+                time.sleep(0.4)     # browsers start describing a page only once somebody asks
+        return lay_out(title, choices, others)
 
     def reachable(self, x: float, y: float) -> bool:
         """Whether a click here would land in the window that was read, not in something on top of it."""
@@ -326,7 +366,7 @@ class Eyes:
         for _ in range(80):                 # wait for its window, up to eight seconds
             await asyncio.sleep(0.1)
             now = user32.GetForegroundWindow()
-            if now and now != before and _owner(now) != os.getpid() and _text(now):
+            if now and now != before and _owner(now) != os.getpid() and _usable(now):
                 await asyncio.sleep(0.6)
                 return ""
         return f"{name} was started but no window has appeared yet"

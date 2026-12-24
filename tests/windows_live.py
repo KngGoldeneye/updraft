@@ -16,7 +16,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "windows")
 root = Path(__file__).resolve().parent.parent
 work = Path(os.environ.get("RUNNER_TEMP", ".")) / "updraft"
 (root / "screens").mkdir(exist_ok=True)
-os.environ["LOCALAPPDATA"] = str(work)
+work.mkdir(exist_ok=True)
+subprocess.run(["reg", "add", r"HKLM\Software\Policies\Microsoft\Edge", "/v", "HideFirstRunExperience", "/t", "REG_DWORD",
+                "/d", "1", "/f"], capture_output=True)       # no welcome tour in the way
 
 from updraft import app as application  # noqa: E402
 from updraft import launch, models, windows  # noqa: E402
@@ -98,7 +100,7 @@ def main():
     launch.download(model, lambda p: None)
     check("downloads the model", models.have(model), f"{time.time() - began:.0f}s")
     tools = work / "engine"
-    if not tools.exists():
+    if not any(tools.rglob("llama-server.exe")):
         archive = work / "engine.zip"
         urllib.request.urlretrieve("https://github.com/ggml-org/llama.cpp/releases/download/b13681/"
                                    "llama-b13681-bin-win-vulkan-x64.zip", archive)
@@ -133,10 +135,12 @@ def main():
         check("opens a program", "calc" in page.title.lower())
         for key in ("Seven", "Multiply by", "Eight", "Equals"):
             updraft.ask("press " + key)
+        text = look("Calculator after").text
+        check("uses Calculator", "56" in text)
         updraft.ask("close this window")
         time.sleep(1)
+        time.sleep(1)
         shot("4-calculated")
-        look("Calculator after")
 
         updraft.ask("open Settings")
         time.sleep(4)
@@ -150,9 +154,13 @@ def main():
             shot("6-" + word)
             check(wish, word in page.text.split("Other open")[0].lower())
         updraft.ask("go to example.com")
-        time.sleep(3)
+        time.sleep(5)
         shot("7-web")
         check("goes to a website", "example domain" in look("example.com").text.lower())
+        updraft.ask("open the more information link")
+        time.sleep(4)
+        shot("8-link")
+        look("after the link")
         updraft.engine.quit()
     finally:
         server.stop()
