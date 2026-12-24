@@ -1,0 +1,11 @@
+name: Probe
+on: {push: {paths: ["tests/probe.py"]}}
+jobs:
+  p:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: python tests/probe.py
