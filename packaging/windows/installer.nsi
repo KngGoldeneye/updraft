@@ -16,11 +16,11 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Updraft\app"
 AutoCloseWindow true
 ShowInstDetails nevershow
-BrandingText "Updraft 0.2.0"
-VIProductVersion "0.2.0.0"
+BrandingText "Updraft 0.3.0"
+VIProductVersion "0.3.0.0"
 VIAddVersionKey ProductName "Updraft"
 VIAddVersionKey FileDescription "Updraft installer"
-VIAddVersionKey FileVersion "0.2.0"
+VIAddVersionKey FileVersion "0.3.0"
 VIAddVersionKey LegalCopyright "MIT License"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Updraft"
 !define RUN '"$INSTDIR\python\pythonw.exe" -m updraft.launch'
@@ -72,10 +72,10 @@ Section
   CreateShortcut "$DESKTOP\Updraft.lnk" "$INSTDIR\python\pythonw.exe" "-m updraft.launch" "$INSTDIR\updraft.ico"
   CreateDirectory "$SMPROGRAMS\Updraft"
   CreateShortcut "$SMPROGRAMS\Updraft\Updraft.lnk" "$INSTDIR\python\pythonw.exe" "-m updraft.launch" "$INSTDIR\updraft.ico"
-  CreateShortcut "$SMPROGRAMS\Updraft\Updraft with voice.lnk" "$INSTDIR\python\pythonw.exe" "-m updraft.launch --voice" "$INSTDIR\updraft.ico"
+  Delete "$SMPROGRAMS\Updraft\Updraft with voice.lnk"      ; from 0.2: voice is now a button in the bar
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Updraft"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.0"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\updraft.ico"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -97,6 +97,7 @@ Section "Uninstall"
   RMDir /r "$LOCALAPPDATA\Updraft\models"
   Delete "$LOCALAPPDATA\Updraft\*.log"
   Delete "$LOCALAPPDATA\Updraft\use-safe-engine"
+  Delete "$LOCALAPPDATA\Updraft\settings.json"
   Delete "$LOCALAPPDATA\Updraft\running.lock"
   RMDir "$LOCALAPPDATA\Updraft"
   DeleteRegKey HKCU "${KEY}"

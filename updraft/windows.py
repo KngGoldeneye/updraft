@@ -288,7 +288,7 @@ WEB = re.compile(r"^(https?://)?([\w-]+\.)+[a-z]{2,}(/\S*)?$", re.I)
 def web_address(name: str) -> str:
     """The address, if this names a website; never any other kind of link or file."""
     name = name.strip()
-    if not WEB.match(name) or re.search(r"\.(exe|bat|cmd|com|msi|ps1|vbs|js|scr|lnk|txt|docx?|xlsx?|pdf|png|jpe?g)$", name, re.I):
+    if not WEB.match(name) or re.search(r"\.(exe|bat|cmd|msi|ps1|vbs|js|scr|lnk|txt|docx?|xlsx?|pdf|png|jpe?g)$", name, re.I):
         return ""
     return name if name.lower().startswith("http") else "https://" + name
 
@@ -327,15 +327,19 @@ class Eyes:
         if user32.GetForegroundWindow() not in (self.hwnd, *self.menus):
             bring_forward(self.hwnd)        # Start, the taskbar or our own bar had the keyboard
             time.sleep(0.25)
-        # An open menu covers what is behind it, so only the menu can be used.
-        choices = [e for m in self.menus for e in self.reader.window(m)]
-        if len(choices) < 2:
-            for _ in range(4):
-                choices = self.reader.window(self.hwnd)
-                if len(choices) > 4:
-                    break
-                time.sleep(0.4)     # browsers start describing a page only once somebody asks
-        return lay_out(title, choices, others)
+        for attempt in range(5):
+            try:
+                # An open menu covers what is behind it, so only the menu can be used.
+                choices = [e for m in self.menus for e in self.reader.window(m)]
+                if len(choices) < 2:
+                    choices = self.reader.window(self.hwnd)
+                if len(choices) > 4 or attempt == 4:
+                    return lay_out(title, choices, others)
+            except OSError:             # it closed while being read
+                if attempt == 4:
+                    raise
+                self.hwnd, title, self.menus, others = front()
+            time.sleep(0.4)             # browsers start describing a page only once somebody asks
 
     def reachable(self, x: float, y: float) -> bool:
         """Whether a click here would land in the window that was read, not in something on top of it."""

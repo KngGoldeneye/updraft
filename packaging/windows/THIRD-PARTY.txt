@@ -11,8 +11,9 @@ B612 typeface        SIL Open Font License 1.1 (updraft\assets\OFL.txt). Commiss
 Microsoft Visual C++ runtime files, as redistributed with the packages above
 Other Python packages: see the licences in python\Lib\site-packages\*.dist-info
 
-Downloaded on first start:
-Qwen3-VL 4B Instruct Apache License 2.0, by the Qwen team, Alibaba Cloud. https://github.com/QwenLM/Qwen3-VL
+Downloaded only if you choose them:
+Qwen3.5 2B and 4B     Apache License 2.0, by the Qwen team, Alibaba Cloud. Compressed versions by Unsloth,
+                     https://huggingface.co/unsloth
 Speech model         Apache License 2.0, by the k2-fsa / icefall project (only if voice is used)
 
 The MIT License, for llama.cpp and ggml:

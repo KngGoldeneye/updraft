@@ -8,26 +8,43 @@ It is an independent project, not affiliated with OpenAI.
 
 ![Updraft asking before it presses Send](docs/screenshot.png)
 
-> **Status: early.** Tested end to end on Linux with a free Qwen3-VL model. The Windows version is tested under Wine, not
-> yet on a real Windows PC. The OpenAI backends have only been tested against stand-in servers.
+> **Status: early.** Tested on real Windows and on Linux with free models. The OpenAI backends have only been tested
+> against stand-in servers.
 
 ## Windows: one click
 
-Download [`Updraft-Setup.exe`](https://github.com/KngGoldeneye/updraft/releases/latest) and run it. It needs 64-bit Windows 10 (1809) or later, about 5 GB of free disk space and 8 GB of memory; no
-administrator rights. It installs Updraft for you alone, then opens it. The first start downloads the free AI model
-(3.4 GB) and can carry on if interrupted. Nothing else needs installing, not even Python or Ollama.
+Download [`Updraft-Setup.exe`](https://github.com/KngGoldeneye/updraft/releases/latest) and run it. It needs 64-bit
+Windows 10 (1809) or later and no administrator rights. Nothing else needs installing.
+
+Updraft then asks which free AI model you want, and downloads only that one:
+
+| Model | Download | Memory | Right first step | Time per step |
+| --- | --- | --- | --- | --- |
+| **Quick** (Qwen3.5 2B) | 1.3 GB | about 3 GB | 16 of 20 | 1.4 s |
+| **Careful** (Qwen3.5 4B) | 2.7 GB | about 6 GB | 18 of 20 | 3.6 s |
+
+Measured without a graphics card, on 4 processor cores, with 20 requests written after the design was settled. Your times
+will differ. You can switch models, or free up the space of one you no longer use, from the sliders button in the bar.
+
+**It does not look at pictures of your screen.** It reads the names of buttons, boxes and labels that Windows gives to
+screen readers, which is why small models are quick and why nothing on your screen leaves your computer. The catch: it
+cannot work in programs that do not describe themselves, such as most games and some drawing apps.
+
+It runs at low priority and leaves a processor core free, so the rest of your computer stays usable.
+
+**Voice** is the microphone button. Speech recognition (310 MB, English) is downloaded the first time you press it.
 
 The installer is not code-signed, so Windows may say "Windows protected your PC". To go ahead, choose **More info**, then
 **Run anyway**. Only do this if you trust where you got the file.
 
-Uninstall from Windows Settings; that removes the model too. Logs are in `%LOCALAPPDATA%\Updraft`; they do not contain
+Uninstall from Windows Settings; that removes the models too. Logs are in `%LOCALAPPDATA%\Updraft`; they do not contain
 your requests or screen.
 
 To build the installer yourself, on Linux: `packaging/windows/build.sh`.
 
 ## Linux, or from source
 
-No account, key or payment. The AI model runs on your own computer, and your screen never leaves it.
+No account, key or payment. This version looks at pictures of the screen, which is much slower without a graphics card.
 
 1. Install [Ollama](https://ollama.com/download) and Python 3.11 or later.
 2. Download the model, about 3.4 GB:
@@ -117,8 +134,8 @@ computer. With an online backend they are sent to that provider, as is your micr
 ## Platforms
 
 - **Linux (X11):** tested. Drawings need a compositor, which most desktops have. Wayland is not supported.
-- **Windows:** the installer and app are tested under Wine, not yet on a real Windows PC. Windows does not let Updraft
-  control programs that run as administrator.
+- **Windows:** tested on Windows Server 2025, which shares its desktop with Windows 11: Notepad, Calculator, Settings and
+  Edge. Windows does not let Updraft control programs that run as administrator.
 - **macOS:** the libraries support it, but it has not been tested. It will ask for Screen Recording, Accessibility, Input
   Monitoring and Microphone.
 
@@ -149,6 +166,8 @@ The desktop tests use a real display, a real app and real input; only the model 
 
 | File | Job |
 | --- | --- |
+| `reader.py`, `windows.py`, `text_session.py` | the quick way: reading the window as text (Windows) |
+| `models.py` | the models to choose from |
 | `screen.py` | live capture and change detection |
 | `actions.py` | the action language and its validation |
 | `brains.py`, `realtime.py` | model connections |
