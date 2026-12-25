@@ -353,6 +353,11 @@ class Eyes:
         await asyncio.to_thread(self._listing.join, 20)
         return bool(choose_program(name, self._programs or {}))
 
+    def knows_now(self, name: str) -> bool:
+        """The same, exactly by name and without waiting for the list of programs."""
+        want = name.lower().strip(" .")
+        return bool(web_address(want)) or want in (n.lower() for n in self._programs or {})
+
     async def open(self, name: str) -> str:
         if not name:
             return "nothing to open"

@@ -18,8 +18,10 @@ CHANGE_MODEL = 77        # run_ui's answer when the user wants the model picker
 class Engine:
     """Runs the session on its own event loop thread. Public methods are safe from any thread."""
 
-    def __init__(self, cfg: Config, emit, on_hotkey=None):
-        self.cfg, self.emit = cfg, emit
+    def __init__(self, cfg: Config, emit, on_hotkey=None, brain=None):
+        self.cfg, self.emit, self.brain = cfg, emit, brain
+        if brain:
+            brain.tell = lambda text: emit("caption", text=text)
         self.loop = asyncio.new_event_loop()
         self.screen = Screen(cfg.monitor, cfg.fps, cfg.max_side)
         self.guard = Guard(self.stop, on_hotkey, cfg.hotkey)
@@ -28,6 +30,7 @@ class Engine:
         from .voice import Speaker
         self.speaker, self.talk_back = Speaker(), False
         self.heard_at = self.stopped_at = self.asking_since = 0.0
+        self.sent = 0           # steps of the phrase being said that are already under way
 
     def start(self):
         self.screen.start()
@@ -43,7 +46,7 @@ class Engine:
         elif self.cfg.read:
             from .text_session import TextSession
             from .windows import Eyes
-            self.session = TextSession(self.cfg, self.screen, hands, self.emit, Eyes())
+            self.session = TextSession(self.cfg, self.screen, hands, self.emit, Eyes(), self.brain)
         else:
             from .session import Session
             self.session = Session(self.cfg, self.screen, hands, self.emit)
@@ -65,22 +68,42 @@ class Engine:
             self.mic = voice.Mic(24000, lambda pcm: self._call("audio", pcm))
             return
         import numpy as np
-        rec = voice.Recognizer(voice.ensure_model(lambda t: self.emit("caption", text=t)), self.heard, self.phrase)
+        rec = voice.Recognizer(voice.ensure_model(lambda t: self.emit("caption", text=t)), self.heard, self.phrase,
+                               self.complete, self.speech_began)
         self.mic = voice.Mic(16000, lambda pcm: rec.feed(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768))
 
     # --- what the recogniser hears, on the microphone's thread
+    def speech_began(self):
+        self.sent = 0
+        if hasattr(self.session, "look_ahead") and not (self.speaker.speaking or self.asking_since):
+            self._call("look_ahead")
+
     def heard(self, text: str):
-        """Words so far, while the user is still talking."""
-        from .voice import STOP, plain
+        """Words so far, while the user is still talking. Every step but the last is finished."""
+        from .spoken import correction, steps
+        from .voice import STOP, plain, tidy
         self.heard_at = time.monotonic()
         if STOP.match(plain(text)):
             self._voice_stop()              # do not wait for the pause at the end of the phrase
         elif not self.speaker.speaking:     # otherwise it is probably hearing itself
             self.emit("partial", text=text)
+            if not self.asking_since and hasattr(self.session, "add") and not correction(tidy(text)):
+                for step in steps(tidy(text))[self.sent:-1]:
+                    self.sent += 1
+                    self._call("add", step)
+
+    def complete(self, text: str) -> bool:
+        """After the shortest of quiets: is this plainly all there is?"""
+        from .voice import NO, STOP, YES, plain, tidy
+        words = plain(text)
+        if STOP.match(words) or (self.asking_since and (YES.match(words) or NO.match(words))):
+            return True
+        return hasattr(self.session, "complete") and self.session.complete(tidy(text))
 
     def phrase(self, text: str):
+        from .spoken import steps
         from .voice import FILLER, NO, STOP, YES, plain, tidy
-        words = plain(text)
+        words, sent, self.sent = plain(text), self.sent, 0
         self.heard_at = time.monotonic()
         if STOP.match(words):
             self._voice_stop()
@@ -91,6 +114,9 @@ class Engine:
                 self.speaker.hush()
         elif self.speaker.speaking:
             pass
+        elif sent:
+            for step in steps(tidy(text))[sent:]:
+                self._call("add", step)
         elif words and not FILLER.match(words) and not YES.match(words) and not NO.match(words):
             self.emit("partial", text=text)
             self.submit(tidy(text))
@@ -158,7 +184,7 @@ class Engine:
         self.speaker.close()
 
 
-def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> int:
+def run_ui(cfg: Config, request: str = "", can_change_model: bool = False, brain=None) -> int:
     from PySide6.QtCore import QRectF, QTimer
     from PySide6.QtWidgets import QApplication
 
@@ -168,7 +194,7 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Updraft")
     bus = Bus()
-    engine = Engine(cfg, lambda kind, **d: bus.event.emit(kind, d), lambda: bus.event.emit("hotkey", {}))
+    engine = Engine(cfg, lambda kind, **d: bus.event.emit(kind, d), lambda: bus.event.emit("hotkey", {}), brain)
     engine.start()
     where = screen_for(engine.screen.monitor)
     layered = can_overlay()
@@ -229,7 +255,7 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False) -> in
         elif kind == "error":
             bar.set_busy(False)
             caption(d["text"])
-        elif kind == "caption":
+        elif kind in ("caption", "step"):
             caption(d["text"])
         elif kind == "partial":
             bar.status(d["text"], "listen", keep_end=True)

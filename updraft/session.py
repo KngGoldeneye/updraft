@@ -161,6 +161,9 @@ class Session:
     def answer(self, allow: bool):
         self.runner.answer(allow)
 
+    def failed(self):
+        """Something went wrong with the current request."""
+
     async def close(self):
         await self.brain.close()
 
@@ -176,6 +179,7 @@ class Session:
                 await asyncio.wait([self._turn])
                 if not self._turn.cancelled() and (e := self._turn.exception()):
                     self.busy = False
+                    self.failed()
                     self.emit("error", text=str(e) if isinstance(e, (ModelError, RuntimeError)) else repr(e))
             except asyncio.CancelledError:
                 self._turn.cancel()

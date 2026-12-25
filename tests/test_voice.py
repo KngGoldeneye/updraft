@@ -43,6 +43,8 @@ def engine():
     e.emit = lambda k, **d: None
     e.submit = lambda t: e.did.append(("submit", t))
     e.answer = lambda yes: e.did.append(("answer", yes))
+    e.sent, e.session = 0, SimpleNamespace(add=None, complete=lambda t: False, look_ahead=None)
+    e._call = lambda name, *a: e.did.append((name, *a))
     e.stop = lambda keep_listening=False: e.did.append("stop")
     return e
 
@@ -84,3 +86,34 @@ def test_replies_are_spoken_only_while_listening(engine):
     engine.mic.on = False
     engine.reply("Hello")
     assert engine.did == [("say", "Done.")]
+
+
+def test_finished_steps_start_while_the_next_is_being_said(engine):
+    engine.speech_began()
+    for so_far in ("Open", "Open Notepad", "Open Notepad and type", "Open Notepad and type hello every"):
+        engine.heard(so_far)
+    assert engine.did == [("look_ahead",), ("add", "Open Notepad")]
+    engine.phrase("Open Notepad and type hello everyone.")
+    assert engine.did[2:] == [("add", "type hello everyone")]
+
+
+def test_the_next_phrase_starts_afresh(engine):
+    engine.heard("Open Notepad and type hi")
+    engine.phrase("Open Notepad and type hi.")
+    engine.did.clear()
+    engine.speech_began()
+    engine.phrase("Press Save.")
+    assert engine.did == [("look_ahead",), ("submit", "Press Save")]
+
+
+def test_nothing_starts_early_during_a_correction_or_a_question(engine):
+    engine.heard("No, open Paint and type")
+    engine.asking_since = 1
+    engine.heard("Open Notepad and type hello")
+    assert engine.did == []
+
+
+def test_short_answers_need_no_pause(engine):
+    assert engine.complete("Stop.") and not engine.complete("Yes.")
+    engine.asking_since = 1
+    assert engine.complete("Yes.")

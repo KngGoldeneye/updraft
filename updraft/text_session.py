@@ -13,6 +13,7 @@ from .control import UserTookOver
 from .prompt_text import SYSTEM, grammar, messages
 from .reader import TYPES_IN, Page, find
 from .session import Declined, Replan, Session
+from .spoken import correction, steps
 
 REPEATS = re.compile(r"\b(twice|again|times|until|every|all|both|each|more|keep|next|two|three|four|five|\d+)\b", re.I)
 
@@ -29,7 +30,7 @@ KEYS = re.compile(r"\b(ctrl|control|alt|shift|win|enter|return|esc|escape|tab|sp
 
 
 class TextSession(Session):
-    """`eyes` has read() -> Page, reachable(x, y) and open(name) -> str (a note, or '')."""
+    """`eyes` has read() -> Page, reachable(x, y), knows(name), knows_now(name) and open(name) -> str (a note, or '')."""
 
     def __init__(self, cfg, screen, hands, emit, eyes, brain=None):
         super().__init__(cfg, screen, hands, emit, brain or HttpBrain(cfg))
@@ -39,17 +40,66 @@ class TextSession(Session):
         self._before: tuple | None = None       # the last action and the window as it was then
         self._stuck = 0
         self._composing = False
+        self._over = False                      # this turn ended its request
+        self.waiting: list[str] = []            # steps still to come
+        self.page: Page | None = None           # the window as last read
+        self._ahead: asyncio.Future | None = None
 
     def submit(self, text: str):
+        """Typed, or a whole phrase. Said while something is going on, it comes next."""
         text = text.strip()
-        if not text:
-            return
-        self.request = f"{self.request}. {text}" if self.busy and self.request else text
+        if instead := correction(text):
+            self.waiting.clear()
+            if self.busy:
+                self.busy = False       # drop what it was doing, without announcing a stop
+                if self._turn:
+                    self._turn.cancel()
+            text = instead
+        for step in steps(text):
+            self.add(step)
+
+    def add(self, step: str):
+        """One step, which may arrive while the user is still saying the next."""
+        self.waiting.append(step)
         if not self.busy:
-            self._before, self._stuck = None, 0
-        did = self._did if self.busy else []
-        super().submit(text)
-        self._did = did
+            self._next()
+
+    def _next(self) -> bool:
+        if not self.waiting:
+            return False
+        self.request = self.waiting.pop(0)
+        self._before, self._stuck, self._did, self._turns = None, 0, [], 0
+        self.busy = True
+        self._wake.set()
+        return True
+
+    def stop(self):
+        self.waiting.clear()
+        super().stop()
+        self.history.clear()            # this kind of session keeps no history
+
+    def look_ahead(self):
+        """The user has begun to speak: read the window now, and have the model on this computer
+        go through it, so that only the request itself is left to do."""
+        if not self.busy and not (self._ahead and not self._ahead.done()):
+            self._ahead = asyncio.ensure_future(self._look())
+
+    async def _look(self):
+        try:
+            page = await asyncio.get_running_loop().run_in_executor(self.thread, self.eyes.read)
+            self.page = page
+            if getattr(self.brain, "here", True):       # online, it would only use up a request
+                async for _ in self._ask(page, "", [], 1):
+                    pass
+        except Exception:
+            pass            # only a head start; the real thing will say what is wrong
+
+    def complete(self, text: str) -> bool:
+        """Whether these words are already a whole command. Called from the microphone's thread."""
+        last = steps(text)[-1] if text.strip() else ""
+        if (m := PLAIN.match(last)) and self.page and find(self.page, m[2], exact=True):
+            return True
+        return bool((m := LAUNCH.match(last)) and self.eyes.knows_now(m[1]))
 
     async def run(self):
         warm = asyncio.create_task(self._warm())
@@ -75,11 +125,14 @@ class TextSession(Session):
 
     async def _one_turn(self):
         self._turns += 1
+        self._over = False
         if self._turns > self.cfg.max_turns:
-            return self._finish(f"I stopped after {self.cfg.max_turns} steps. Tell me to keep going.")
+            return self._give_up(f"I stopped after {self.cfg.max_turns} steps. Tell me to keep going.")
         await self.runner.user_idle()
         self.hands.arm()
-        page = await asyncio.get_running_loop().run_in_executor(self.thread, self.eyes.read)
+        if self._ahead:
+            self._ahead.cancel()
+        self.page = page = await asyncio.get_running_loop().run_in_executor(self.thread, self.eyes.read)
         seen = self.screen.look()
         if not page.items and page.title:
             page.text += "\n(This program does not say what it shows. Only open, key and done will work.)"
@@ -90,12 +143,12 @@ class TextSession(Session):
                 await self._do(plain, page, seen)
                 return self._finish(f"Done: {self._did[-1]}.")
             except Declined:
-                return self._finish("Okay, I left that alone.")
+                return self._give_up("Okay, I left that alone.")
             except UserTookOver:
                 self.emit("yield")
                 return
             except Replan as e:
-                return self._finish(f"I could not: {e}.")
+                return self._give_up(f"I could not: {e}.")
 
         queue: asyncio.Queue = asyncio.Queue()
 
@@ -125,12 +178,12 @@ class TextSession(Session):
                     continue            # a server without grammar support chatting; nothing to run
                 go_on = await self._do(obj, page, seen)
                 acted, last = True, time.monotonic()
-                if not self.busy:
+                if self._over:
                     return
                 if not go_on:
                     break
         except Declined:
-            return self._finish("Okay, I left that alone.")
+            return self._give_up("Okay, I left that alone.")
         except UserTookOver:
             self.emit("yield")
             self._before = None
@@ -139,11 +192,11 @@ class TextSession(Session):
             self._did.append(str(e))
             self._stuck += 1
             if self._stuck >= 2:
-                return self._finish(f"I’m stuck: {e}.")
+                return self._give_up(f"I’m stuck: {e}.")
         finally:
             reading.cancel()
         if not acted and not self._stuck:
-            return self._finish("I could not work out what to do here. Try saying it another way.")
+            return self._give_up("I could not work out what to do here. Try saying it another way.")
         await self.runner.settle(last)
 
     async def _plain(self, page: Page) -> dict | None:
@@ -154,9 +207,22 @@ class TextSession(Session):
             return {"a": "open", "name": m[1]}
         return None
 
+    def failed(self):
+        self.waiting.clear()
+
     def _finish(self, text: str):
-        self.busy = False
-        self.emit("say", action=Action("say", {"text": text}))
+        self.busy, self._over = False, True
+        if self.waiting and not text.startswith("Done:"):
+            self.emit("step", text=text)        # shown, but only the end of a chain is worth saying aloud
+        elif not self.waiting:
+            self.emit("say", action=Action("say", {"text": text}))
+        self._next()
+
+    def _give_up(self, text: str):
+        """Later steps were meant to follow this one, so they are dropped too."""
+        left = len(self.waiting)
+        self.waiting.clear()
+        self._finish(text + (f" I skipped the {'last step' if left == 1 else f'{left} steps after it'}." if left else ""))
 
     async def _do(self, obj: dict, page: Page, seen) -> bool:
         """Carry out one action. True if the window is still as it was read, so the next one can follow."""

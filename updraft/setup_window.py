@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QAbstractButton, QButtonGroup, QDialog, QHBoxLayout, QLabel, QStackedLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QAbstractButton, QButtonGroup, QDialog, QHBoxLayout, QLabel, QLineEdit, QStackedLayout, QVBoxLayout, QWidget
 
 from . import models
-from .look import CLOUD, DUSK, HAZE, NAVY, SKY, Button, calm, font, paint_ribbon
+from .look import CLOUD, DUSK, HAZE, NAVY, RIBBON, SKY, Button, calm, font, paint_ribbon
 
 
 class Climb(QWidget):
@@ -102,7 +103,7 @@ class Choice(QAbstractButton):
         self.model = model
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(84)
+        self.setFixedHeight(76)
         self.setAccessibleName(f"{model.name}: {model.about}")
         self.here = models.have(model)
 
@@ -119,16 +120,19 @@ class Choice(QAbstractButton):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(r.adjusted(-0.5, -0.5, 0.5, 0.5), 16, 16)
         if on:      # the ribbon, tied to the one you picked
-            paint_ribbon(p, [QPointF(20 + i * 1.1, 30 + math.sin(i / 4.2) * 3.5 - i * 0.25) for i in range(24)], 6)
+            paint_ribbon(p, [QPointF(20 + i * 1.1, 27 + math.sin(i / 4.2) * 3.5 - i * 0.25) for i in range(24)], 6)
         p.setPen(QColor(NAVY))
         p.setFont(font(17, bold=True))
-        p.drawText(QRectF(60, 14, 200, 26), Qt.AlignmentFlag.AlignVCenter, self.model.name)
-        side = "On this computer" if self.here else gigabytes(models.to_download(self.model)) + " download"
+        p.drawText(QRectF(60, 11, 200, 26), Qt.AlignmentFlag.AlignVCenter, self.model.name)
+        if self.model == models.ONLINE:
+            side = "Ready" if self.here else "No download"
+        else:
+            side = "On this computer" if self.here else gigabytes(models.to_download(self.model)) + " download"
         p.setFont(font(14, bold=self.here))
-        p.drawText(r.adjusted(0, 12, -18, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop, side)
+        p.drawText(r.adjusted(0, 11, -18, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop, side)
         p.setPen(QColor(DUSK))
         p.setFont(font(14))
-        p.drawText(QRectF(60, 42, r.width() - 76, 26), Qt.AlignmentFlag.AlignVCenter, self.model.about)
+        p.drawText(QRectF(60, 38, r.width() - 76, 26), Qt.AlignmentFlag.AlignVCenter, self.model.about)
 
     def enterEvent(self, _):
         self.update()
@@ -146,6 +150,7 @@ def _label(text, size, color, bold=False) -> QLabel:
 
 class SetupWindow(QDialog):
     picked = Signal(object)
+    _checked = Signal(str, str)
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.WindowCloseButtonHint | Qt.WindowType.WindowTitleHint)
@@ -159,6 +164,7 @@ class SetupWindow(QDialog):
         self.pages = QStackedLayout(below)
         self.pages.addWidget(self._choices())
         self.pages.addWidget(self._progress())
+        self.pages.addWidget(self._key())
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
@@ -169,10 +175,10 @@ class SetupWindow(QDialog):
 
     def _turn_to(self, number: int):
         """Both pages share one window size; the sky takes whatever the words leave."""
-        tall = [self.pages.widget(i).sizeHint().height() for i in (0, 1)]
+        tall = [self.pages.widget(i).sizeHint().height() for i in range(3)]
         self.pages.setCurrentIndex(number)
         self.below.setFixedHeight(tall[number])
-        self.climb.setFixedHeight(200 + tall[0] - tall[number])
+        self.climb.setFixedHeight(150 + tall[0] - tall[number])
 
     # --- choosing
     def _choices(self) -> QWidget:
@@ -181,24 +187,26 @@ class SetupWindow(QDialog):
         words.setContentsMargins(28, 20, 28, 24)
         words.setSpacing(8)
         words.addWidget(_label("Choose your AI model", 24, NAVY, True))
-        words.addWidget(_label("Both are free and run on this computer. You can switch at any time.", 14, DUSK))
+        words.addWidget(_label("All of them are free. You can switch at any time.", 14, DUSK))
         words.addSpacing(4)
         self.group = QButtonGroup(self)
         self.rows = []
-        for model in models.MODELS.values():
+        for model in models.choices():
             row = Choice(model)
             self.rows.append(row)
             self.group.addButton(row)
             words.addWidget(row)
             row.toggled.connect(self._update)
         self.note = _label("", 13, DUSK)
+        self.note.setMinimumHeight(40)
+        self.note.setAlignment(Qt.AlignmentFlag.AlignTop)
         words.addWidget(self.note)
         line = QHBoxLayout()
         line.setSpacing(8)
         self.remove = Button("")
         self.remove.clicked.connect(self._remove)
         self.start = Button("Download", kind="fill")
-        self.start.clicked.connect(lambda: self.picked.emit(self.selected()))
+        self.start.clicked.connect(self._go)
         line.addWidget(self.remove)
         line.addStretch()
         line.addWidget(self.start)
@@ -213,11 +221,31 @@ class SetupWindow(QDialog):
     def selected(self) -> models.Model:
         return next((r.model for r in self.rows if r.isChecked()), models.suggested())
 
+    def _go(self):
+        model = self.selected()
+        if model == models.ONLINE and not models.have(model):
+            self._turn_to(2)
+            self.key.setFocus()
+        else:
+            self.picked.emit(model)
+
     def _update(self, *_):
         for row in self.rows:
             row.here = models.have(row.model)
             row.update()
         model, need = self.selected(), models.to_download(self.selected())
+        if model == models.ONLINE:
+            ready = models.have(model)
+            self.start.setText("Start" if ready else "Set up")
+            self.start.setEnabled(True)
+            self.start.updateGeometry()
+            self.note.setText("Sends the words in the window you are using to Groq. Groq does not keep them by default, and may not "
+                              "train on them. 100 free requests a day.")
+            self.remove.setVisible(ready)
+            self.remove.setText("Forget my key")
+            self.remove.setToolTip("")
+            self.remove.updateGeometry()
+            return
         self.start.setText("Start" if models.have(model) else "Download and start")
         self.start.updateGeometry()
         free, memory = models.free_space(), models.total_memory()
@@ -244,7 +272,10 @@ class SetupWindow(QDialog):
         return None
 
     def _remove(self):
-        if old := models.old_files():
+        if self.selected() == models.ONLINE:
+            from .online import forget_key
+            forget_key()
+        elif old := models.old_files():
             for f in old:
                 f.unlink(missing_ok=True)
         else:
@@ -252,6 +283,68 @@ class SetupWindow(QDialog):
                 if model != self.selected() and models.have(model):
                     models.remove(model)
         self._update()
+
+    # --- the key for the online model
+    def _key(self) -> QWidget:
+        from .online import KEY_PAGE
+        page = QWidget()
+        words = QVBoxLayout(page)
+        words.setContentsMargins(28, 20, 28, 24)
+        words.setSpacing(8)
+        words.addWidget(_label("Get your free key", 24, NAVY, True))
+        for n, text in enumerate(("Open Groq and sign up. It is free, and asks for no card.",
+                                  "Press Create API Key, give it any name, and copy it.",
+                                  "Paste it here. Only your Windows account can read it."), 1):
+            words.addWidget(_label(f"{n}.  {text}", 14, NAVY))
+        words.addSpacing(4)
+        self.key = QLineEdit(placeholderText="gsk_…")
+        self.key.setAccessibleName("Groq key")
+        self.key.setFont(font(15))
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setStyleSheet(f"QLineEdit {{ background: {CLOUD}; color: {NAVY}; border: 1.5px solid {SKY}; border-radius: 12px; "
+                               f"padding: 10px 14px; placeholder-text-color: {DUSK}; }} QLineEdit:focus {{ border-color: {NAVY}; }}")
+        self.key.textChanged.connect(lambda t: (self.use.setEnabled(bool(t.strip())), self.wrong.setText("")))
+        self.key.returnPressed.connect(self._check)
+        words.addWidget(self.key)
+        self.wrong = _label("", 13, RIBBON)
+        self.wrong.setMinimumHeight(20)
+        words.addWidget(self.wrong)
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        back, site = Button("Back"), Button("Open Groq")
+        back.clicked.connect(lambda: self.pick(models.ONLINE))
+        site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(KEY_PAGE)))
+        self.use = Button("Check and start", kind="fill")
+        self.use.setEnabled(False)
+        self.use.clicked.connect(self._check)
+        line.addWidget(back)
+        line.addStretch()
+        line.addWidget(site)
+        line.addWidget(self.use)
+        words.addLayout(line)
+        self._checked.connect(self._result)
+        return page
+
+    def _check(self):
+        from .online import check_key
+        key = self.key.text().strip()
+        if not key or not self.use.isEnabled():
+            return
+        self.use.setEnabled(False)
+        self.wrong.setText("")
+        self.use.setText("Checking…")
+        threading.Thread(target=lambda: self._checked.emit(key, check_key(key)), daemon=True).start()
+
+    def _result(self, key: str, problem: str):
+        from .online import save_key
+        self.use.setText("Check and start")
+        self.use.setEnabled(True)
+        if problem:
+            self.wrong.setText(problem)
+            return
+        save_key(key)
+        self.key.clear()
+        self.picked.emit(models.ONLINE)
 
     # --- working
     def _progress(self) -> QWidget:

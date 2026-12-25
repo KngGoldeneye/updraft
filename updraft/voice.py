@@ -99,12 +99,18 @@ def ensure_model(report=lambda text: None) -> Path:
 
 
 class Recognizer:
-    """Streaming English speech to text. `on_partial` fires while the user is still talking,
-    `on_phrase` at each pause."""
+    """Streaming English speech to text.
+
+    `on_partial` gets the words so far, several times a second, while the user is still talking.
+    `on_phrase` gets the whole phrase at a pause. After only a very short quiet, `complete` is asked
+    whether the words already make a whole command; if so there is no need to wait for a real pause.
+    """
 
     BLOCK = 512
+    PEEK = 0.4              # seconds between looks at what has been said so far
+    HUSH = 0.2              # a quiet this short may already be the end
 
-    def __init__(self, folder: Path, on_partial, on_phrase):
+    def __init__(self, folder: Path, on_partial, on_phrase, complete=lambda text: False, on_start=lambda: None):
         try:
             import sherpa_onnx
         except ImportError as e:
@@ -113,18 +119,21 @@ class Recognizer:
             tokens=str(folder / "tokens.txt"), encoder=str(folder / "encoder.onnx"),
             decoder=str(folder / "decoder.onnx"), joiner=str(folder / "joiner.onnx"),
             num_threads=1, sample_rate=16000, feature_dim=80)
-        cfg = sherpa_onnx.VadModelConfig()
-        cfg.silero_vad.model = str(Path(__file__).with_name("assets") / "silero_vad.onnx")
-        cfg.silero_vad.min_silence_duration = PAUSE
-        cfg.silero_vad.min_speech_duration = 0.1
-        cfg.silero_vad.threshold = 0.45
-        cfg.sample_rate = 16000
-        self.vad = sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
-        self.on_partial, self.on_phrase, self.last = on_partial, on_phrase, ""
+
+        def detector(silence):
+            cfg = sherpa_onnx.VadModelConfig()
+            cfg.silero_vad.model = str(Path(__file__).with_name("assets") / "silero_vad.onnx")
+            cfg.silero_vad.min_silence_duration = silence
+            cfg.silero_vad.min_speech_duration = 0.1
+            cfg.silero_vad.threshold = 0.45
+            cfg.sample_rate = 16000
+            return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
+        self.pause, self.hush = detector(PAUSE), detector(self.HUSH)
+        self.on_partial, self.on_phrase, self.complete, self.on_start = on_partial, on_phrase, complete, on_start
         self.rest = np.zeros(0, np.float32)
         self.before: list = []              # the half second before speech was noticed
-        self.stream = None
-        self.length = 0
+        self.sound: list | None = None      # the phrase being said
+        self.last, self.peeked, self.hushed = "", 0, False
 
     def feed(self, samples: np.ndarray):
         """16 kHz mono, -1 to 1, in pieces of any size."""
@@ -134,37 +143,57 @@ class Recognizer:
         for i in range(0, whole, self.BLOCK):
             self._block(samples[i:i + self.BLOCK])
 
+    @staticmethod
+    def _talking(vad, block) -> bool:
+        vad.accept_waveform(block)
+        while not vad.empty():
+            vad.pop()
+        return vad.is_speech_detected()
+
     def _block(self, block):
-        self.vad.accept_waveform(block)
-        talking = self.vad.is_speech_detected()
-        while not self.vad.empty():
-            self.vad.pop()
-        if self.stream is None:
+        talking, close = self._talking(self.pause, block), self._talking(self.hush, block)
+        if self.sound is None:
             self.before = [*self.before, block][-16:]
-            if not talking:
-                return
-            self.stream, self.last, self.length = self.rec.create_stream(), "", 0
-            block, self.before = np.concatenate(self.before), []
-        self.stream.accept_waveform(16000, block)
-        self.length += len(block)
-        if talking and self.length < 25 * 16000:
-            self._decode()
-            text = self.rec.get_result(self.stream).strip()
-            if text and text != self.last:
-                self.last = text
-                self.on_partial(text)
+            if talking:
+                self.sound, self.before = self.before, []
+                self.last, self.peeked, self.hushed = "", 0, False
+                self.on_start()
             return
-        # The model hears in long gulps. Silence in one go makes it finish now, not in another second.
-        self.stream.accept_waveform(16000, np.zeros(24000, np.float32))
-        self.stream.input_finished()
-        self._decode()
-        text, self.stream = self.rec.get_result(self.stream).strip(), None
+        self.sound.append(block)
+        length = len(self.sound) * self.BLOCK / 16000
+        if not talking or length > 25:
+            return self._end(self._words())
+        if close:
+            self.hushed = False
+            # Long phrases take longer to go over, so look less often.
+            if length - self.peeked > max(self.PEEK, length / 12):
+                self.peeked = length
+                text = self._words()
+                if text and text != self.last:
+                    self.last = text
+                    self.on_partial(text)
+        elif not self.hushed:
+            self.hushed = True
+            text = self._words()
+            if text and self.complete(text):
+                self.pause.reset()
+                self.hush.reset()
+                self._end(text)
+
+    def _end(self, text: str):
+        self.sound = None
         if text:
             self.on_phrase(text)
 
-    def _decode(self):
-        while self.rec.is_ready(self.stream):
-            self.rec.decode_stream(self.stream)
+    def _words(self) -> str:
+        """Everything said in this phrase so far. The model hears in long gulps; silence in one go
+        after the sound makes it say all it knows now, not in another second."""
+        stream = self.rec.create_stream()
+        stream.accept_waveform(16000, np.concatenate([*self.sound, np.zeros(24000, np.float32)]))
+        stream.input_finished()
+        while self.rec.is_ready(stream):
+            self.rec.decode_stream(stream)
+        return self.rec.get_result(stream).strip()
 
 
 class Mic:

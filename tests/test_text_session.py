@@ -39,6 +39,9 @@ class Eyes:
     async def knows(self, name):
         return name == "Paint"
 
+    def knows_now(self, name):
+        return name == "Paint"
+
     async def open(self, name):
         self.opened.append(name)
         return ""
@@ -49,8 +52,8 @@ class Model:
         self.turns, self.asked = list(turns), []
 
     async def stream(self, system, history, extra=None):
-        if history[-1]["text"].endswith("User: wait"):
-            return
+        if history[-1]["text"].endswith(("User: wait", "User: ")):
+            return          # warming up, or reading ahead
         self.asked.append(history[-1]["text"])
         assert "grammar" in extra
         for line in (self.turns.pop(0) if self.turns else [J("done", text="end")]):
@@ -90,7 +93,7 @@ def said(d):
 
 def test_types_and_clicks_by_name(desk):
     d = desk([J("type", **{"in": "Message"}, text="Zoë"), J("click", on="Apply")], [J("done", text="Applied")])
-    d.engine.submit("write Zoë and apply")
+    d.engine.submit("write Zoë, apply it")
     d.finish()
     assert (d.state["text"], d.state["clicks"], said(d)) == ("Zoë", ["Apply"], ["Applied"])
     assert "Already done: type “Zoë” in “Message”; click “Apply”" in d.model.asked[1]
@@ -98,7 +101,7 @@ def test_types_and_clicks_by_name(desk):
 
 def test_typing_replaces_what_was_there(desk):
     d = desk([J("type", **{"in": "Message"}, text="one")], [J("type", **{"in": "Message"}, text="two")])
-    d.engine.submit("one, then two")
+    d.engine.submit("one or two")
     d.finish()
     assert d.state["text"] == "two"
 
@@ -190,3 +193,57 @@ def test_does_not_make_up_a_shortcut_for_a_missing_button(desk):
     d.engine.submit("press Seven")
     d.finish()
     assert "“Seven” is not in this window" in said(d)[0]
+
+
+def test_steps_run_in_order(desk):
+    d = desk([J("type", **{"in": "Message"}, text="hi")], [J("done", text="Typed it")])
+    d.engine.submit("open Paint and type hi, then press Apply")
+    d.finish()
+    assert d.eyes.opened == ["Paint"] and (d.state["text"], d.state["clicks"]) == ("hi", ["Apply"])
+    assert said(d) == ["Done: click “Apply”."]          # only the end is announced
+    assert all(a.rsplit("User: ")[-1].startswith("type hi") for a in d.model.asked)
+
+
+def test_steps_can_arrive_while_the_first_is_running(desk):
+    d = desk([J("type", **{"in": "Message"}, text="a" * 150)], [J("done", text="ok")])
+    d.engine._call("add", "write a lot")
+    d.until(lambda: len(d.state["text"]) > 20)
+    d.engine._call("add", "press Apply")
+    d.finish()
+    assert len(d.state["text"]) == 150 and d.state["clicks"] == ["Apply"]
+
+
+def test_a_failed_step_drops_the_rest(desk):
+    d = desk([J("click", on="Nowhere")], [J("click", on="Nowhere")])
+    d.engine.submit("click the thing, then press Apply")
+    d.finish()
+    assert d.state["clicks"] == [] and "skipped the last step" in said(d)[0]
+
+
+def test_no_means_do_this_instead(desk):
+    d = desk([J("type", **{"in": "Message"}, text="a" * 400)])
+    d.engine.submit("write a lot, then press Send")
+    d.until(lambda: len(d.state["text"]) > 20)
+    d.engine.submit("No, press Apply instead")
+    d.finish()
+    assert len(d.state["text"]) < 400 and d.state["clicks"] == ["Apply"]
+
+
+def test_stop_clears_what_was_to_come(desk):
+    d = desk([J("type", **{"in": "Message"}, text="a" * 400)])
+    d.engine.submit("write a lot, then press Apply")
+    d.until(lambda: len(d.state["text"]) > 20)
+    d.engine.stop()
+    d.until(lambda: d.seen("stopped"))
+    import time
+    time.sleep(1)
+    assert d.state["clicks"] == [] and not d.engine.session.waiting
+
+
+def test_knows_a_whole_command_when_it_hears_one(desk):
+    d = desk()
+    d.engine._call("look_ahead")
+    d.until(lambda: d.engine.session.page)
+    whole = d.engine.session.complete
+    assert whole("press apply") and whole("Open Paint") and whole("write hi and then press Apply")
+    assert not whole("press") and not whole("open") and not whole("type hello") and not whole("press the")

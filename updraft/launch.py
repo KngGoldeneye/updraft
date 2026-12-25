@@ -5,6 +5,7 @@ llama.cpp engine on this computer, opens Updraft against it, and stops the engin
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -12,14 +13,12 @@ import os
 import re
 import secrets
 import socket
-import ssl
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-import certifi
 import httpx
 
 from . import models
@@ -47,14 +46,6 @@ def engines() -> list[Path]:
 
 # --- model download
 
-def _trust() -> ssl.SSLContext:
-    """The system's trusted certificates as well as the bundled ones: antivirus programs and
-    office networks that scan web traffic add their own to the system."""
-    ctx = ssl.create_default_context()
-    ctx.load_verify_locations(certifi.where())
-    return ctx
-
-
 def download(model: Model, report, cancelled=lambda: False, transport=None):
     """Fetch the model. Interrupted downloads carry on where they stopped."""
     if models.have(model):
@@ -65,7 +56,7 @@ def download(model: Model, report, cancelled=lambda: False, transport=None):
     if models.free_space() < todo + 500_000_000:
         raise SetupError(f"There is not enough free disk space. This model needs {todo / 1e9 + 0.5:.1f} GB more.")
     part = where.with_suffix(".part")
-    with httpx.Client(follow_redirects=True, timeout=30, transport=transport, verify=_trust()) as http:
+    with httpx.Client(follow_redirects=True, timeout=30, transport=transport, verify=models.trust()) as http:
         _fetch(http, model, part, lambda got: report(got / model.size), cancelled)
     report(None)       # checking
     with open(part, "rb") as f:
@@ -223,8 +214,9 @@ def _die_with_us(proc):
 
 # --- window
 
-def prepare(ask: bool) -> tuple[Model, LocalModel] | None:
-    """Choose if needed, download if needed, and start the engine. None if the user cancels."""
+def prepare(ask: bool) -> tuple[Model, LocalModel | None] | None:
+    """Choose if needed, download if needed, and start the engine; the online model has none.
+    None if the user cancels."""
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QDialog
 
@@ -263,6 +255,10 @@ def prepare(ask: bool) -> tuple[Model, LocalModel] | None:
 
     def begin(model: Model):
         models.choose(model)
+        if model == models.ONLINE:
+            result.append((model, None))
+            box.accept()
+            return
         box.work_on(model)
         threads.append(threading.Thread(target=work, args=(model,), daemon=True))
         threads[-1].start()
@@ -273,7 +269,7 @@ def prepare(ask: bool) -> tuple[Model, LocalModel] | None:
     news.ready.connect(box.accept)
     box.picked.connect(begin)
     now = models.chosen()
-    if ask or not now:
+    if ask or not now or (now == models.ONLINE and not models.have(now)):
         box.pick(now or models.suggested())
     else:
         begin(now)
@@ -282,10 +278,28 @@ def prepare(ask: bool) -> tuple[Model, LocalModel] | None:
     if not done:
         if threads:
             threads[-1].join(10)
-        if result:
+        if result and result[0][1]:
             result[0][1].stop()
         return None
     return result[0]
+
+
+def online_brain(started: list):
+    """The online model, with whatever is on this computer behind it."""
+    from .brains import HttpBrain
+    from .config import Config
+    from .online import BoostBrain, GroqBrain, load_key
+
+    async def local():
+        ready = [m for m in models.MODELS.values() if models.have(m)]
+        if not ready:
+            return None
+        engine = LocalModel(models.path(ready[0]))
+        started.append(engine)
+        await asyncio.to_thread(engine.start)
+        os.environ["UPDRAFT_API_KEY"] = engine.key
+        return HttpBrain(Config(backend="custom", base_url=engine.url + "/v1", model=ready[0].full_name))
+    return BoostBrain(GroqBrain(load_key()), local, lambda text: None)
 
 
 def main(argv=None) -> int:
@@ -313,7 +327,7 @@ def main(argv=None) -> int:
     if not lock.tryLock(100):
         QMessageBox.information(None, "Updraft", "Updraft is already open.")
         return 0
-    engine = None
+    started: list[LocalModel] = []
     ask = "--choose" in argv
     try:
         from . import config
@@ -328,10 +342,15 @@ def main(argv=None) -> int:
                 ask = False
                 continue
             model, engine = ready
-            os.environ["UPDRAFT_API_KEY"] = engine.key
-            code = run_ui(config.load({"backend": "custom", "base_url": engine.url + "/v1", "read": True,
-                                       "model": model.full_name, "fps": 5.0}), can_change_model=True)
-            engine.stop()
+            settings = {"backend": "custom", "read": True, "model": model.full_name, "fps": 5.0}
+            if engine:
+                started.append(engine)
+                os.environ["UPDRAFT_API_KEY"] = engine.key
+                code = run_ui(config.load({**settings, "base_url": engine.url + "/v1"}), can_change_model=True)
+            else:
+                code = run_ui(config.load({**settings, "base_url": "online"}), can_change_model=True, brain=online_brain(started))
+            while started:
+                started.pop().stop()
             if code != CHANGE_MODEL:
                 return code
             ask = True
@@ -340,7 +359,7 @@ def main(argv=None) -> int:
         QMessageBox.critical(None, "Updraft", f"Updraft had to stop.\n\n{e}\n\nDetails are in {home / 'updraft.log'}")
         return 1
     finally:
-        if engine:
+        for engine in started:
             engine.stop()
 
 

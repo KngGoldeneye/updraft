@@ -9,9 +9,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import ssl
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+import certifi
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,7 @@ class Model:
     url: str
 
 
+ONLINE = Model("online", "Online", "GPT-OSS 120B", "The cleverest and fastest. Uses your own free Groq key.", 0, 0, 0, "", "")
 HOST = "https://huggingface.co/unsloth"
 MODELS = {m.key: m for m in (
     Model("quick", "Quick", "Qwen3.5 2B", "Best for most computers. Good at short, clear requests.", 16, 2.8, 1280835840,
@@ -43,17 +47,28 @@ def data_dir() -> Path:
     return Path(base) / "Updraft"
 
 
+def trust() -> ssl.SSLContext:
+    """The system's trusted certificates as well as the bundled ones: antivirus programs and
+    office networks that scan web traffic add their own to the system."""
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(certifi.where())
+    return ctx
+
+
 def path(model: Model) -> Path:
     return data_dir() / "models" / f"{model.key}.gguf"
 
 
 def have(model: Model) -> bool:
+    if model == ONLINE:
+        from .online import load_key
+        return bool(load_key())
     return path(model).is_file() and path(model).stat().st_size == model.size
 
 
 def to_download(model: Model) -> int:
     """Bytes still to fetch, counting what an interrupted download already saved."""
-    if have(model):
+    if model == ONLINE or have(model):
         return 0
     part = path(model).with_suffix(".part")
     return max(0, model.size - (part.stat().st_size if part.exists() else 0))
@@ -112,7 +127,13 @@ def remember(**changes):
     (data_dir() / "settings.json").write_text(json.dumps({**settings(), **changes}), "utf-8")
 
 
+def choices() -> list[Model]:
+    return [*MODELS.values(), ONLINE]
+
+
 def chosen() -> Model | None:
+    if settings().get("model") == ONLINE.key:
+        return ONLINE
     return MODELS.get(settings().get("model"))
 
 
