@@ -243,10 +243,26 @@ def front() -> tuple[int, str, list[int], list[str]]:
 def bring_forward(hwnd):
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)
-    # Windows only lets a program change the front window just after input, so press and release Alt.
-    user32.keybd_event(0x12, 0, 0, 0)
+    # Windows only lets a program change the front window just after input. An empty nudge of the mouse
+    # counts, and unlike a key it means nothing to any program.
+    user32.mouse_event(1, 0, 0, 0, 0)
     user32.SetForegroundWindow(hwnd)
-    user32.keybd_event(0x12, 0, 2, 0)
+    for _ in range(10):
+        if user32.GetForegroundWindow() == hwnd:
+            break
+        time.sleep(0.02)
+    else:
+        # Holding Alt always works, but on its own it opens the menu bar, which then swallows whatever is
+        # typed next. Another key meanwhile prevents that; this one is not on any keyboard.
+        user32.keybd_event(0x12, 0, 0, 0)
+        user32.keybd_event(0xE8, 0, 0, 0)
+        user32.keybd_event(0xE8, 0, 2, 0)
+        user32.SetForegroundWindow(hwnd)
+        user32.keybd_event(0xE8, 0, 0, 0)
+        user32.keybd_event(0xE8, 0, 2, 0)
+        user32.keybd_event(0x12, 0, 2, 0)
+    # Let it finish what it is doing, so that nothing typed is lost.
+    user32.SendMessageTimeoutW(wintypes.HWND(hwnd), 0, None, None, 2, 1500, None)
 
 
 def switch_to(name: str) -> bool:

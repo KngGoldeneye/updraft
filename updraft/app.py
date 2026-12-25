@@ -145,10 +145,10 @@ class Engine:
     def heard(self, text: str):
         """Words so far, while the user is still talking. Every step but the last is finished."""
         from .spoken import correction, steps
-        from .voice import STOP, plain, tidy
+        from .voice import plain, tidy
         if self.learning:
             return
-        if STOP.match(plain(text)):
+        if self._stops(plain(text)):
             self._voice_stop()              # do not wait for the pause at the end of the phrase
             return
         if self.speaker.speaking or self.asking_since:
@@ -177,14 +177,14 @@ class Engine:
     def phrase(self, text: str):
         from .attention import address
         from .spoken import steps
-        from .voice import FILLER, NO, STOP, YES, plain, tidy
+        from .voice import FILLER, NO, YES, plain, tidy
         if self.learning:
             self.learning(tidy(text), self.ears.heard_sound())
             return
         words, sent, self.sent = plain(text), self.sent, 0
         self.heard_at = time.monotonic()
         named = address(tidy(text), self._names())
-        if STOP.match(words) or (named and STOP.match(plain(named))):
+        if self._stops(words) or (named and self._stops(plain(named))):
             self._voice_stop()              # from anyone, however it is set: stopping is always safe
         elif self.asking_since:
             # Only an answer given after the question was on screen counts.
@@ -201,6 +201,8 @@ class Engine:
             # Steps already under way were counted in the words as first heard.
             for step in (whole if len(whole) == len(first) else first)[sent:]:
                 self._call("add", step)
+        elif plain(named or text) in ("cancel", "cancel that") and (named or not self.only_named) and self._my_voice(True):
+            self.submit("cancel")
         elif words and not FILLER.match(words) and not YES.match(words) and not NO.match(words):
             rest = self._meant(tidy(text), True)
             if rest:
@@ -212,6 +214,13 @@ class Engine:
                 self.emit("called")
             else:
                 self.emit("not_for_me", text=text)
+
+    def _stops(self, words: str) -> bool:
+        """"Cancel", with nothing going on, is the button in front of the user."""
+        from .voice import STOP
+        if words in ("cancel", "cancel that") and hasattr(self.session, "waiting"):
+            return bool(self.session.busy or self.session.waiting or self.asking_since or self.speaker.speaking)
+        return bool(STOP.match(words))
 
     def _voice_stop(self):
         now = time.monotonic()

@@ -142,13 +142,18 @@ def main():
     time.sleep(3)
 
     def busy_time():
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-Process pythonw,llama-server | Measure-Object CPU -Sum).Sum"],
-                             capture_output=True, text=True).stdout.strip().replace(",", ".")
-        return float(out or 0)
-    first = busy_time()
-    time.sleep(10)
-    share = (busy_time() - first) / 10
-    check("rests when idle", share < 0.1, f"{share:.1%} of one core")
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              "Get-Process pythonw,llama-server | ForEach-Object { $_.Name + ' ' + [int]($_.CPU * 1000) }"],
+                             capture_output=True, text=True).stdout.split()
+        return {out[i] + str(i): int(out[i + 1]) for i in range(0, len(out), 2)}
+    for attempt in range(6):            # it may still be finishing its thought
+        first = busy_time()
+        time.sleep(10)
+        shares = {k: (v - first.get(k, v)) / 10000 for k, v in busy_time().items()}
+        print("share of one core:", shares)
+        if sum(shares.values()) < 0.05:
+            break
+    check("rests when idle", sum(shares.values()) < 0.05, shares)
     click("listen", window())
     check("asks before downloading speech recognition", wait(lambda: any("speech recognition" in n for n in names()), 10))
     shot("7-voice-question")

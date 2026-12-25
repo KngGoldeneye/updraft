@@ -325,3 +325,17 @@ def test_a_nudged_mouse_is_not_taking_over(desk):
     human("mousemove_relative", 3, 2)
     d.finish()
     assert len(d.state["text"]) == 200 and not d.seen("yield")
+
+
+def test_cancel_with_nothing_going_on(desk):
+    d = desk()
+    d.engine.submit("cancel")
+    d.finish()
+    assert said(d) == ["There is nothing to cancel."] and d.model.asked == []
+
+
+def test_does_not_add_the_same_line_twice(desk):
+    d = desk([J("type", **{"in": "Message"}, text="third line")], [J("type", **{"in": "Message"}, text="third line ")])
+    d.engine.submit("add the words third line")
+    d.finish()
+    assert [a["action"].kind for a in d.seen("act")].count("type") == 1

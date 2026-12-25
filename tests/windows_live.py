@@ -91,6 +91,12 @@ def everyday(updraft):
     updraft.ask("add the words third line to the end of the note")
     after = note()
     check("so does the model", "hello from Updraft" in after and "third line" in after, repr(after))
+    check("adds it once", after.count("third line") == 1, repr(after))
+    long = "The quick brown fox (aged 7) jumps over 12 lazy dogs; it's £3.50 & \"free\" — naïve, no? " * 4
+    windows.switch_to("Target")
+    windows.switch_to("Notepad")
+    updraft.ask("type " + long.strip())
+    check("types every letter", long.strip() in note(), repr(note()))
     updraft.ask("select all")
     updraft.ask("copy that")
     updraft.ask("press backspace")
@@ -109,9 +115,6 @@ def everyday(updraft):
     check("is asked about unsaved work", any("save" in n.lower() for n in page.items))
     updraft.ask("cancel")
     time.sleep(0.5)
-    windows.switch_to("Notepad")
-    time.sleep(0.5)
-    updraft.ask("click cancel")
     check("and nothing was lost", "hello from Updraft" in note())
 
     updraft.ask("open my downloads")

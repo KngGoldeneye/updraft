@@ -29,6 +29,7 @@ PLAIN = re.compile(r"^(?:please )?(press|click|click on|hit|tap|push|open|choose
 LAUNCH = re.compile(r"^(?:please )?(?:open|start|launch|run|switch to|go to|bring up) (?:up )?(?:the |my )?(.+?)[.!]?$", re.I)
 CLOSE = re.compile(r"^(?:please )?(?:close|exit|quit)(?: (?:this|the|that|it))?(?: (?:window|app|program))?[.!]?$", re.I)
 CLOSE_NAMED = re.compile(r"^(?:please )?(?:close|exit|quit) (?:the |my )?(.+?)[.!]?$", re.I)
+CANCEL = re.compile(r"^(?:please )?cancel(?: (?:it|that|this))?[.!]?$", re.I)
 HALT = re.compile(r"^(?:please )?(?:stop|cancel|abort)(?: (?:it|that|everything|now))?[.!]?$", re.I)
 KEYS = re.compile(r"\b(ctrl|control|alt|shift|win|enter|return|esc|escape|tab|space|key|arrow|shortcut|f\d+)\b", re.I)
 
@@ -67,7 +68,8 @@ class TextSession(Session):
     def submit(self, text: str):
         """Typed, or a whole phrase. Said while something is going on, it comes next."""
         text = text.strip()
-        if HALT.match(text):
+        # With nothing going on, "cancel" means the button in front of the user.
+        if HALT.match(text) and (self.busy or self.waiting or not CANCEL.match(text)):
             return self.stop()
         if instead := correction(text):
             self.waiting.clear()
@@ -243,6 +245,9 @@ class TextSession(Session):
         said = self.request
         if CLOSE.match(said):
             return self._close(page)
+        if CANCEL.match(said):
+            label = find(page, "Cancel", exact=True)
+            return ([{"a": "click", "on": label}], "") if label else ([], "There is nothing to cancel.")
         if (m := PLAIN.match(said)) and (label := find(page, m[2], exact=True)):
             twice = m[1].lower() == "open" and page.items[label].role == "listitem"
             return [{"a": "click", "on": label, **({"count": 2} if twice else {})}], ""
@@ -294,7 +299,7 @@ class TextSession(Session):
                 obj["count"] = 2
         # A small model does not always notice that it has finished. Doing the very same thing
         # again is only right when the request calls for it.
-        this = json.dumps(obj, sort_keys=True)
+        this = json.dumps({**obj, "text": str(obj["text"]).strip()} if "text" in obj else obj, sort_keys=True)
         if self._before and self._before[0] == this and (self._before[1] == page.text or not REPEATS.search(self.request)):
             self._finish(told(self._did))
             return False
