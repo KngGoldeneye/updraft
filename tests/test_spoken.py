@@ -15,6 +15,8 @@ from updraft.spoken import correction, steps
     ("Search for rock and play music", ["Search for rock and play music"]),
     ("Tell Sam I will go and see him", ["Tell Sam I will go and see him"]),
     ("Open Notepad and", ["Open Notepad and"]),
+    ("Then press eight, then press equals", ["press eight", "press equals"]), ("And then open Paint", ["open Paint"]),
+    ("And that was it", ["And that was it"]),
     ("Make the font bigger", ["Make the font bigger"])])
 def test_steps(said, want):
     assert steps(said) == want

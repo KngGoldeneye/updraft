@@ -67,6 +67,8 @@ def find(page: Page, name: str, exact=False) -> str | None:
     want = _squash(name)
     if not want:
         return None
+    if want in NUMBERS and not any(_squash(label) == want for label in page.items):
+        want = str(NUMBERS.index(want))         # "seven" is written 7 on a calculator
     tests = [lambda n: n == want]
     if not exact:
         tests.append(lambda n: bool(n) and (n.startswith(want) or want.startswith(n)))
@@ -79,6 +81,9 @@ def find(page: Page, name: str, exact=False) -> str | None:
         if hits:
             return None
     return None
+
+
+NUMBERS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 
 
 def _squash(text: str) -> str:

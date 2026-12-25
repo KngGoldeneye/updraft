@@ -152,7 +152,11 @@ $v.SetOutputToWaveFile('{file}', $f); $v.Speak('{text}'); $v.Dispose()"""], chec
     speak("Open Calculator, press seven, then press multiply, then press eight, then press equals.", names[-1])
     done_talking.append("talked first")
     check("starts before the sentence is over", done_talking[0] == "acted first")
-    time.sleep(12)
+    began = time.time()
+    while time.time() - began < 25 and (engine.session.busy or engine.session.waiting or time.time() - began < 1):
+        time.sleep(0.1)
+    print(f"finished {time.time() - began:.1f}s after the last word:", [d["action"].brief() for k, d in updraft.events if k == "act"],
+          [d["action"].text for k, d in updraft.events if k == "say"])
     text = look("Calculator, by voice").text
     check("does all five steps", "56" in text, heard[-1:])
 

@@ -17,9 +17,13 @@ WORDS = re.compile(rf"^{POLITE}(?:type|write|enter|search|look up|say|tell|messa
 CHANGED = re.compile(r"^(?:oh |um |uh )*(?:no|nope|wait|actually|sorry|i mean|i meant|scratch that|not that)\b[,.!]*\s+(?:no[,.]?\s+|wait[,.]?\s+|i mean[,.]?\s+|actually[,.]?\s+)*(?=\S)", re.I)
 
 
+# After a pause for breath, a sentence may carry on with one of these.
+CARRYING_ON = re.compile(rf"^(?:(?:and|then|so|next|after that|afterwards)[, ]+)+(?={POLITE}(?:{VERBS})\b)", re.I)
+
+
 def steps(text: str) -> list[str]:
     """The steps of a request, in order. Doubtful cases stay in one piece."""
-    out, rest = [], text.strip()
+    out, rest = [], CARRYING_ON.sub("", text.strip())
     while rest:
         cut = (THEN if WORDS.match(rest) else STEP).search(rest)
         if not cut or not rest[cut.end():].strip():

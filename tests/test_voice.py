@@ -35,6 +35,11 @@ def test_misheard_names_still_find_their_button():
     assert find(page, "save", exact=True) == "Save" and find(page, "savings", exact=True) is None
 
 
+def test_numbers_find_digits():
+    page = lay_out("Calculator", [Element("button", str(i), (i * 40, 0, i * 40 + 30, 30)) for i in range(10)])
+    assert find(page, "seven", exact=True) == "7" and find(page, "7", exact=True) == "7" and find(page, "eleven", exact=True) is None
+
+
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
