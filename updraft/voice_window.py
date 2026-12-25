@@ -8,7 +8,8 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QDialog, QHBoxLayout, QLabel, QLineEdit, QStackedLayout, QVBoxLayout, QWidget
 
 from . import models
-from .look import CLOUD, DUSK, HAZE, NAVY, RIBBON, SKY, Button, font
+from .look import CLOUD, DUSK, HAZE, NAVY, SKY, Button, font
+from .voice import Careful
 
 
 def _label(text, size, color, bold=False) -> QLabel:
@@ -51,6 +52,7 @@ class VoiceWindow(QDialog):
     _heard = Signal(str, object)
     _learnt = Signal(str)
     _news = Signal(str)
+    _hearing = Signal(str)
 
     def __init__(self, engine, start_listening):
         super().__init__(None, Qt.WindowType.WindowCloseButtonHint | Qt.WindowType.WindowTitleHint
@@ -64,7 +66,7 @@ class VoiceWindow(QDialog):
         self.pages.addWidget(self._teaching())
         self._heard.connect(self._on_phrase)
         self._learnt.connect(self._on_learnt)
-        self._news.connect(lambda text: self.hint.setText(text))
+        self._news.connect(lambda text: (self.hint if self.pages.currentIndex() else self.better_hint).setText(text))
         self.refresh()
 
     def _choices(self) -> QWidget:
@@ -90,6 +92,10 @@ class VoiceWindow(QDialog):
         self.teach.clicked.connect(self._teach)
         col.addLayout(self._row(self.me, "Only listen to my voice", self.me_hint, self.teach))
 
+        self.better = Switch("Understand me better")
+        self.better_hint = _label("", 14, DUSK)
+        col.addLayout(self._row(self.better, "Understand me better", self.better_hint))
+
         self.aloud = Switch("Read replies aloud")
         col.addLayout(self._row(self.aloud, "Read replies aloud", _label("With the voice built into Windows.", 14, DUSK)))
         col.addWidget(_label("“Stop” always works, from anyone, whatever you choose here.", 14, NAVY))
@@ -97,6 +103,8 @@ class VoiceWindow(QDialog):
         self.named.toggled.connect(self._save)
         self.me.toggled.connect(self._save)
         self.aloud.toggled.connect(self._save)
+        self.better.toggled.connect(self._hear_better)
+        self._hearing.connect(self._on_hearing)
         self.name.editingFinished.connect(self._save)
         return page
 
@@ -119,7 +127,7 @@ class VoiceWindow(QDialog):
         kept = models.settings()
         taught = self.engine.voiceprint.mine is not None
         for switch, on in ((self.named, kept.get("only_named")), (self.me, kept.get("only_me") and taught),
-                           (self.aloud, self.engine.talk_back)):
+                           (self.aloud, self.engine.talk_back), (self.better, kept.get("hear_better"))):
             switch.blockSignals(True)
             switch.setChecked(bool(on))
             switch.blockSignals(False)
@@ -129,6 +137,8 @@ class VoiceWindow(QDialog):
         self.name_hint.setText(f"For example, “{self.name.text()}, open Notepad”. Pick a word you don’t say much, two syllables or more.")
         self.me_hint.setText("It ignores other people and the TV. Nearly always right, but not a lock." if taught else
                              "Read four short lines aloud, so it can tell you from other people. Needs a 40 MB download, once.")
+        self.better_hint.setText("Goes over each phrase with a larger model, and makes about half the mistakes. "
+                                 + ("Uses about 1 GB of memory." if Careful.here() else "480 MB download, and about 1 GB of memory."))
         self.teach.setText("Teach it again" if taught else "Teach it my voice")
         self.teach.updateGeometry()
 
@@ -143,6 +153,26 @@ class VoiceWindow(QDialog):
             threading.Thread(target=self._prepare, daemon=True).start()
         self.engine.set_attention()
         self.refresh()
+
+    def _hear_better(self, on: bool):
+        models.remember(hear_better=on)
+        self.better_hint.setText("Getting it ready…" if on else "Off.")
+
+        def work():
+            try:
+                if on and not Careful.here():
+                    Careful(self._news.emit)
+                self.engine.set_hearing()
+                self._hearing.emit("")
+            except Exception as e:
+                models.remember(hear_better=False)
+                self._hearing.emit(str(e))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_hearing(self, problem: str):
+        self.refresh()
+        if problem:
+            self.better_hint.setText(problem)
 
     def _prepare(self):
         try:

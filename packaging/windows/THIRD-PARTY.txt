@@ -18,6 +18,7 @@ Qwen3.5 2B and 4B     Apache License 2.0, by the Qwen team, Alibaba Cloud. Compr
 Speech recognition   Kroko ASR community model by Banafo, CC BY-SA. https://huggingface.co/Banafo/Kroko-ASR
                      (only if you turn on the microphone)
 
+Better hearing       NVIDIA Parakeet TDT 0.6B v2, CC BY 4.0 (only if you choose it)
 Voice matching       NVIDIA NeMo TitaNet-S, CC BY 4.0. https://catalog.ngc.nvidia.com (only if you teach it your voice)
 
 The MIT License, for llama.cpp and ggml:

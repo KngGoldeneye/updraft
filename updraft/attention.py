@@ -10,7 +10,7 @@ import numpy as np
 
 from . import models
 from .spoken import VERBS
-from .voice import VoiceError, cache_dir, fetch
+from .voice import VoiceError, cache_dir, fetch, louder
 
 # --- its name
 
@@ -115,7 +115,7 @@ class VoicePrint:
     def measure(self, sound: np.ndarray) -> np.ndarray:
         self.prepare()
         stream = self._net.create_stream()
-        stream.accept_waveform(16000, sound)
+        stream.accept_waveform(16000, louder(sound))
         stream.input_finished()
         v = np.array(self._net.compute(stream), np.float32)
         return v / (np.linalg.norm(v) or 1)

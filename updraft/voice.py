@@ -21,7 +21,7 @@ import numpy as np
 # against 111 for the model used up to version 0.3, which was also five times the size.
 NAME = "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06"
 OLD = ("sherpa-onnx-streaming-zipformer-en-2023-06-26",)
-URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{NAME}.tar.bz2"
+RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
 SHA256 = "c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834"
 PAUSE = 0.45          # seconds of quiet that end a phrase
 STOP = re.compile(r"^(please |okay |ok |wait |no )*(stop|stop it|stop that|stop now|stop stop|cancel|cancel that|abort|hold on|be quiet|shut up)$")
@@ -88,24 +88,66 @@ def fetch(url: str, sha256: str, to: Path, percent):
 
 
 def ensure_model(report=lambda text: None) -> Path:
-    folder = cache_dir() / NAME
-    if have_model():
-        return folder
-    archive, staging = cache_dir() / (NAME + ".tar.bz2"), cache_dir() / (NAME + ".tmp")
-    fetch(URL, SHA256, archive, lambda pct: report(f"Downloading speech recognition, {pct}%"))
-    try:
-        with tarfile.open(archive) as tar:
-            tar.extractall(staging, [m for m in tar if m.name in {f"{NAME}/{n}" for n in NEEDED}], filter="data")
-        shutil.rmtree(folder, ignore_errors=True)
-        (staging / NAME).rename(folder)
+    if not have_model():
+        _unpacked(NAME, SHA256, NEEDED, lambda pct: report(f"Downloading speech recognition, {pct}%"))
         for name in OLD:                # nothing uses these any more
             shutil.rmtree(cache_dir() / name, ignore_errors=True)
+    return cache_dir() / NAME
+
+
+def _unpacked(name: str, sha256: str, needed: tuple, percent):
+    archive, staging, folder = cache_dir() / (name + ".tar.bz2"), cache_dir() / (name + ".tmp"), cache_dir() / name
+    fetch(f"{RELEASES}/{name}.tar.bz2", sha256, archive, percent)
+    try:
+        with tarfile.open(archive) as tar:
+            tar.extractall(staging, [m for m in tar if m.name in {f"{name}/{n}" for n in needed}], filter="data")
+        shutil.rmtree(folder, ignore_errors=True)
+        (staging / name).rename(folder)
     except OSError as e:
         raise VoiceError(f"I could not unpack speech recognition: {e}") from e
     finally:
         archive.unlink(missing_ok=True)
         shutil.rmtree(staging, ignore_errors=True)
-    return folder
+
+
+def louder(sound: np.ndarray) -> np.ndarray:
+    """Bring quiet speech up to the level the recognisers were made for. Many laptop microphones are so
+    quiet that without this a third of the words come out wrong."""
+    peak = float(np.percentile(np.abs(sound), 99.5)) if len(sound) else 0.0
+    return sound * min(100.0, 0.4 / peak) if 0 < peak < 0.4 else sound
+
+
+class Careful:
+    """A larger recogniser that goes over each phrase once it is finished: half the mistakes on
+    recordings of 40 people (1.7% of words wrong against 3.9%). NVIDIA Parakeet TDT 0.6B v2, CC BY 4.0."""
+
+    NAME = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+    SHA256 = "a9f4d77966a4e739464084347424dbaf284f905534cf9864b76bdeb684de4bcc"
+    NEEDED = ("tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx")
+
+    @classmethod
+    def here(cls) -> bool:
+        return all((cache_dir() / cls.NAME / n).is_file() for n in cls.NEEDED)
+
+    @classmethod
+    def remove(cls):
+        shutil.rmtree(cache_dir() / cls.NAME, ignore_errors=True)
+
+    def __init__(self, report=lambda text: None):
+        import sherpa_onnx
+        if not self.here():
+            _unpacked(self.NAME, self.SHA256, self.NEEDED, lambda pct: report(f"Downloading better hearing, {pct}%"))
+        folder = cache_dir() / self.NAME
+        self.rec = sherpa_onnx.OfflineRecognizer.from_transducer(
+            tokens=str(folder / "tokens.txt"), encoder=str(folder / "encoder.int8.onnx"),
+            decoder=str(folder / "decoder.int8.onnx"), joiner=str(folder / "joiner.int8.onnx"),
+            num_threads=2, model_type="nemo_transducer")
+
+    def words(self, sound: np.ndarray) -> str:
+        stream = self.rec.create_stream()
+        stream.accept_waveform(16000, np.concatenate([np.zeros(3200, np.float32), louder(sound), np.zeros(4800, np.float32)]))
+        self.rec.decode_stream(stream)
+        return stream.result.text.strip()
 
 
 class Recognizer:
@@ -144,6 +186,9 @@ class Recognizer:
         self.before: list = []              # the half second before speech was noticed
         self.sound: list | None = None      # the phrase being said
         self.last, self.peeked, self.hushed = "", 0, False
+        self.level = 0.1                    # how loud speech is on this microphone, as far as is known
+        self.careful: Careful | None = None
+        self.rough = ""                     # the last phrase as first heard, before going over it
 
     def feed(self, samples: np.ndarray):
         """16 kHz mono, -1 to 1, in pieces of any size."""
@@ -160,16 +205,20 @@ class Recognizer:
             vad.pop()
         return vad.is_speech_detected()
 
-    def _block(self, block):
+    def _block(self, raw):
+        # Loud sounds are believed at once, quiet only gradually: a pause must not turn up the hiss.
+        peak = float(np.abs(raw).max())
+        self.level = max(peak, self.level * 0.985, 0.004)
+        block = raw * max(1.0, min(40.0, 0.35 / self.level))
         talking, close = self._talking(self.pause, block), self._talking(self.hush, block)
         if self.sound is None:
-            self.before = [*self.before, block][-16:]
+            self.before = [*self.before, raw][-16:]
             if talking:
                 self.sound, self.before = self.before, []
                 self.last, self.peeked, self.hushed = "", 0, False
                 self.on_start()
             return
-        self.sound.append(block)
+        self.sound.append(raw)
         length = len(self.sound) * self.BLOCK / 16000
         if not talking or length > 25:
             return self._end(self._words())
@@ -195,6 +244,9 @@ class Recognizer:
         return np.concatenate(self.sound) if self.sound else np.zeros(0, np.float32)
 
     def _end(self, text: str):
+        self.rough = text
+        if text and self.careful and not self.complete(text):
+            text = self.careful.words(np.concatenate(self.sound)) or text
         if text:
             self.on_phrase(text)
         self.sound = None
@@ -203,7 +255,7 @@ class Recognizer:
         """Everything said in this phrase so far. The model hears in long gulps; silence in one go
         after the sound makes it say all it knows now, not in another second."""
         stream = self.rec.create_stream()
-        stream.accept_waveform(16000, np.concatenate([*self.sound, np.zeros(24000, np.float32)]))
+        stream.accept_waveform(16000, np.concatenate([louder(np.concatenate(self.sound)), np.zeros(24000, np.float32)]))
         stream.input_finished()
         while self.rec.is_ready(stream):
             self.rec.decode_stream(stream)

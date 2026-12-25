@@ -26,7 +26,8 @@ Updraft then asks which free AI model you want, and downloads only that one:
 | **Careful** (Qwen3.5 4B) | 2.7 GB | about 6 GB | 18 of 20 | 3.6 s |
 
 Measured without a graphics card, on 4 processor cores, with 20 requests written after the design was settled. Your times
-will differ. You can switch models, or free up the space of one you no longer use, from the sliders button in the bar.
+will differ. **Which to choose.** Quick is small and makes mistakes, so keep requests short, and name things as they are written on the
+screen. If it gets things wrong too often, use Careful, or Online, which got all 20 right. You can switch models, or free up the space of one you no longer use, from the sliders button in the bar.
 
 **It does not look at pictures of your screen.** It reads the names of buttons, boxes and labels that Windows gives to
 screen readers, which is why small models are quick. With Quick and Careful, nothing on your screen leaves your computer. The catch: it
@@ -53,6 +54,10 @@ the sliders button and choose Voice:
 - **Only my voice.** Read four lines aloud and it learns to tell you from other people (a 40 MB download). On recordings
   of 40 people it accepted the right person 97% of the time, and somebody else 2% of the time. It is a convenience, not
   a lock. Your voice is kept as 192 numbers on your computer.
+
+**Understand me better**, in the same window, goes over each phrase with a larger model (480 MB, about 1 GB of memory).
+On recordings of 40 people it got 1.7% of words wrong, against 3.9% without it. Quiet microphones are turned up by
+themselves.
 
 ### The online model
 

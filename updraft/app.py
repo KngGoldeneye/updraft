@@ -77,6 +77,16 @@ class Engine:
         self.only_named = bool(kept.get("only_named"))
         self.only_me = bool(kept.get("only_me")) and self.voiceprint.mine is not None
 
+    def set_hearing(self):
+        """Bring in the larger recogniser, or let it go. Slow the first time: it may download."""
+        from . import voice
+        if not self.ears:
+            return
+        if not models.settings().get("hear_better"):
+            self.ears.careful = None
+        elif not self.ears.careful:
+            self.ears.careful = voice.Careful(lambda t: self.emit("caption", text=t))
+
     def _start_voice(self):
         from . import voice
         if self.cfg.protocol == "realtime":
@@ -87,6 +97,7 @@ class Engine:
             self.voiceprint.prepare(lambda t: self.emit("caption", text=t))
         rec = self.ears = voice.Recognizer(voice.ensure_model(lambda t: self.emit("caption", text=t)), self.heard, self.phrase,
                                            self.complete, self.speech_began)
+        self.set_hearing()
         self.mic = voice.Mic(16000, lambda pcm: rec.feed(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768))
 
     # --- what the recogniser hears, on the microphone's thread
@@ -179,7 +190,12 @@ class Engine:
         elif self.speaker.speaking:
             pass
         elif sent:
-            for step in steps(tidy(text) if named is None else named)[sent:]:
+            whole = steps(tidy(text) if named is None else named)
+            rough = tidy(getattr(self.ears, "rough", text))
+            before = address(rough, self._names())
+            first = steps(rough if before is None else before)
+            # Steps already under way were counted in the words as first heard.
+            for step in (whole if len(whole) == len(first) else first)[sent:]:
                 self._call("add", step)
         elif words and not FILLER.match(words) and not YES.match(words) and not NO.match(words):
             rest = self._meant(tidy(text), True)

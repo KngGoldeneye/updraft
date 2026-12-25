@@ -224,3 +224,24 @@ def test_the_voice_is_kept(engine):
     v.save()
     models.remember(name="Jarvis")
     assert (VoicePrint.load().mine == v.mine).all() and VoicePrint().is_me(None)
+
+
+def test_quiet_speech_is_turned_up_and_loud_left_alone():
+    from updraft.voice import louder
+    wave = np.sin(np.arange(16000) / 20).astype(np.float32)
+    assert 0.35 < np.abs(louder(wave * 0.01)).max() < 0.45
+    assert (louder(wave * 0.8) == wave * np.float32(0.8)).all() and len(louder(np.zeros(0, np.float32))) == 0
+
+
+def test_a_second_hearing_does_not_repeat_or_drop_steps(engine):
+    engine.speech_began()
+    engine.heard("Open Notepad and type hello and")
+    engine.ears.rough = "Open Notepad and type hello then."
+    engine.phrase("Open Notepad and type hello there.")
+    assert engine.did[-2:] == [("add", "Open Notepad"), ("add", "type hello there")]
+    engine.did.clear()
+    engine.speech_began()
+    engine.heard("Open Notepad and press Save now")
+    engine.ears.rough = "Open Notepad and press Save."
+    engine.phrase("Open Notepad impress save.")         # heard as one step the second time
+    assert engine.did[-1] == ("add", "press Save")
