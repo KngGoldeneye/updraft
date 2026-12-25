@@ -57,10 +57,13 @@ the sliders button and choose Voice:
 ### The online model
 
 The third choice in the picker uses GPT-OSS 120B on [Groq](https://groq.com), with your own free key (no payment card).
-Nothing is downloaded, and your computer does no heavy work. **It sends Groq the words in the window you are using**, so do
-not choose it for private work. By default Groq does not keep them, and its terms bar it from training on them. The free
-plan allows 100 requests a day; after that Updraft uses the model on your computer, if you have downloaded one. This has
-been tested against stand-in replies, not yet against the real service.
+Nothing is downloaded, and your computer does no heavy work. On the 20 test requests above it got all 20 right, in about
+0.3 seconds each.
+
+**It sends Groq the words in the window you are using**, so do not choose it for private work. By default Groq does not
+keep them, and its terms bar it from training on them. The free plan allows 100 requests a day and 10 a minute; past that,
+Updraft uses the model on your computer, if you have downloaded one. Naming a button or program outright ("open
+Calculator", "press Save") uses no request at all.
 
 The installer is not code-signed, so Windows may say "Windows protected your PC". To go ahead, choose **More info**, then
 **Run anyway**. Only do this if you trust where you got the file.

@@ -30,7 +30,7 @@ class Model:
     url: str
 
 
-ONLINE = Model("online", "Online", "GPT-OSS 120B", "New. A far larger model, using your own free Groq key.", 0, 0, 0, "", "")
+ONLINE = Model("online", "Online", "GPT-OSS 120B", "The cleverest and fastest. Uses your own free Groq key.", 0, 0, 0, "", "")
 HOST = "https://huggingface.co/unsloth"
 MODELS = {m.key: m for m in (
     Model("quick", "Quick", "Qwen3.5 2B", "Best for most computers. Good at short, clear requests.", 16, 2.8, 1280835840,

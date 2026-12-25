@@ -110,6 +110,8 @@ class TextSession(Session):
 
     async def _warm(self):
         """Have the model read its instructions now, so the first request starts sooner."""
+        if not getattr(self.brain, "here", True):
+            return          # online, it would only use up a request
         try:
             async for _ in self._ask(Page("Desktop", text="Window: Desktop"), "wait", [], 1):
                 pass

@@ -32,6 +32,7 @@ SCHEMA = {
         "properties": {"a": {"type": "string", "enum": ["click", "type", "key", "scroll", "open", "done"]},
                        "on": _maybe("string"), "count": _maybe("integer"), "in": _maybe("string"), "text": _maybe("string"),
                        "keys": _maybe("string"), "dy": _maybe("integer"), "name": _maybe("string")}}}}}
+EMPTY = dict.fromkeys(SCHEMA["properties"]["actions"]["items"]["required"])
 ALSO = ('\n\nPut the actions in one object: {"actions":[...]}. Set the fields an action does not use to null. '
         'Copy names exactly as they are written between the quotes.')
 
@@ -57,6 +58,7 @@ class GroqBrain:
                 "include_reasoning": False,
                 "messages": [{"role": "system", "content": system + ALSO}, *self._chat(history)],
                 "response_format": {"type": "json_schema", "json_schema": {"name": "actions", "strict": True, "schema": SCHEMA}}}
+        answer = ""
         for attempt in range(2):
             try:
                 r = await self.http.post(URL + "/chat/completions", json=body)
@@ -64,15 +66,29 @@ class GroqBrain:
                 raise Unavailable("I can’t reach the online model", 30) from e
             if r.status_code == 200:
                 break
+            if answer := self._nearly(r):
+                break
             self._explain(r, attempt)
             import asyncio
             await asyncio.sleep(float(r.headers.get("retry-after", 1)))
         try:
-            found = json.loads(r.json()["choices"][0]["message"]["content"])["actions"]
+            found = json.loads(answer or r.json()["choices"][0]["message"]["content"])["actions"]
         except (ValueError, KeyError, IndexError, TypeError) as e:
             raise ModelError("the online model gave an answer I could not read") from e
         for action in found[:4]:
+            if not isinstance(action, dict) or "a" not in action:
+                break
             yield json.dumps({k: v for k, v in action.items() if v is not None}) + "\n"
+
+    @staticmethod
+    def _nearly(r) -> str:
+        """Groq turns down answers that leave a field out, but says what the answer was. It will do."""
+        try:
+            error = r.json()["error"]
+            answer = error["failed_generation"] if error.get("code") == "json_validate_failed" else ""
+            return answer if isinstance(json.loads(answer)["actions"], list) else ""
+        except (ValueError, KeyError, TypeError):
+            return ""
 
     @staticmethod
     def _chat(history):
@@ -80,7 +96,8 @@ class GroqBrain:
         for m in history:
             text = m["text"]
             if m["role"] == "assistant":
-                text = '{"actions":[' + ",".join(text.splitlines()) + "]}"
+                # With every field there: the model copies its examples, and strict mode refuses gaps.
+                text = json.dumps({"actions": [{**EMPTY, **json.loads(line)} for line in text.splitlines()]}, ensure_ascii=False)
             yield {"role": m["role"], "content": text}
 
     @staticmethod

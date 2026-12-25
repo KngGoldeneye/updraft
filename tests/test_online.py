@@ -36,10 +36,18 @@ async def test_answers_become_the_usual_lines():
     got = await ask(groq(answer({"a": "click", "on": "B", "count": None, "text": None}, {"a": "key", "keys": "enter"}), log=log))
     assert got == '{"a": "click", "on": "B"}\n{"a": "key", "keys": "enter"}\n'
     body = log[0]
-    assert json.loads(body["messages"][2]["content"]) == {"actions": [{"a": "click", "on": "B"}]}
+    example = json.loads(body["messages"][2]["content"])["actions"][0]
+    assert (example["a"], example["on"], example["text"]) == ("click", "B", None) and list(example) == list(online.EMPTY)
     assert body["response_format"]["json_schema"]["strict"] and "grammar" not in body
     item = body["response_format"]["json_schema"]["schema"]["properties"]["actions"]["items"]
     assert set(item["required"]) == set(item["properties"])         # strict mode insists
+
+
+async def test_an_answer_groq_turned_down_is_still_used():
+    """As the real service replied on 25 December 2026."""
+    refused = httpx.Response(400, json={"error": {"code": "json_validate_failed", "message": "Generated JSON does not match",
+                                                  "failed_generation": '{"actions":[{"a":"click","on":"B"}]}'}})
+    assert await ask(groq(refused)) == '{"a": "click", "on": "B"}\n'
 
 
 async def test_a_short_wait_is_waited_out():
@@ -112,3 +120,13 @@ def test_key_is_kept_and_forgotten(tmp_path, monkeypatch):
     assert b"gsk_secret" not in (tmp_path / "Updraft" / "groq.key").read_bytes()
     online.forget_key()
     assert online.load_key() == ""
+
+
+async def test_starting_up_uses_no_request():
+    from updraft.text_session import TextSession
+    brain, _, started = boost(groq())           # any request would fail: there is no reply to give
+    session = object.__new__(TextSession)
+    session.brain = brain
+    session._ask = lambda *a: pytest.fail("asked")
+    await session._warm()
+    assert not started
