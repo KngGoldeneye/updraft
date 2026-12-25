@@ -23,6 +23,8 @@ RISKY_COMMAND = re.compile(
 
 # Choosing one of these only shows something: a document called "order form", the Format menu, a Replace dialog.
 ONLY_SHOWS = {"listitem", "treeitem", "tab", "edit", "document", "combobox", "slider", "text", "cell"}
+# ...unless that is all it says: some programs make their menus out of list items.
+A_DEED = re.compile(RISKY_LABEL.pattern + r"(?: (?:now|all|this|it|for ever|forever|permanently|file|files|item|items|message|chat|email|account|everyone|changes))*(?:\.\.\.|…)?$", re.I)
 MENUS = re.compile(r"^(?:format|replace|share|find and replace|format painter|sort order|reset zoom|bookmarks?|address book)(?:\.\.\.|…)?$", re.I)
 
 MODS = {"cmd": "ctrl", "command": "ctrl", "meta": "ctrl", "super": "ctrl", "win": "ctrl", "control": "ctrl",
@@ -44,7 +46,7 @@ class Gate:
         """Why this action needs approval, or '' if it can run."""
         if a.risk:
             return a.risk
-        if a.role in ONLY_SHOWS or (a.role and a.on and MENUS.match(a.on)):
+        if (a.role in ONLY_SHOWS and not A_DEED.match(a.on or "")) or (a.role and a.on and MENUS.match(a.on)):
             pass
         elif a.kind in ("click", "drag") and a.on and (m := RISKY_LABEL.search(a.on)):
             return f"“{m.group(0)}” may be hard to undo"

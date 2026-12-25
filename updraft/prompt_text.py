@@ -25,6 +25,21 @@ EXAMPLES = [
      "change Omar's details", [], '{"a":"click","on":"Edit for Omar Diaz"}'),
     ('Window: Photo Viewer\nbutton "Previous"  button "Next"  button "Share"\nslider "Zoom" containing: 100%  checkbox "Slideshow" (off)',
      "stop showing this one, go on", [], '{"a":"click","on":"Next"}'),
+    # People seldom use the words on the screen. These teach a small model to go by what they are after.
+    ('Window: Notes\nbutton "Pin note"  button "Share"  button "Archive"  button "Text color"\ncheckbox "Dark mode" (off)  slider "Text size" containing: 12\nedit "Title" (empty)  edit "Note text" (empty)',
+     "the letters are too small", [], '{"a":"click","on":"Text size"}'),
+    ('Window: Notes\nbutton "Pin note"  button "Share"  button "Archive"  button "Text color"\ncheckbox "Dark mode" (off)  slider "Text size" containing: 12\nedit "Title" (empty)  edit "Note text" (empty)',
+     "write that the plumber comes at nine", [], '{"a":"type","in":"Note text","text":"The plumber comes at nine."}'),
+    ('Window: App permission\nWeather wants to know where you are\nbutton "Always"  button "Never"  button "Ask me later"  link "Learn more"',
+     "I don't want it to know that", [], '{"a":"click","on":"Never"}'),
+    ('Window: Stock list\ncell "A1" containing: Item  cell "B1" containing: Count\ncell "A2" containing: Nails  cell "B2" containing: 40\n'
+     'cell "A3" containing: Screws  cell "B3" containing: 75\ncell "A4"  cell "B4"',
+     "there are 60 screws now", [], '{"a":"type","in":"B3","text":"60"}'),
+    ('Window: Recipes\nbutton "Add recipe"  button "Select"  button "Filter"\nlistitem "Tomato soup"  listitem "Lemon cake"  listitem "Roast chicken"\n'
+     'button "Open recipe"  link "Read more"', "I fancy something sweet", [], '{"a":"click","on":"Lemon cake"}'),
+    ('Window: Account\nedit "Display name" containing: sam88  button "Save"\ncheckbox "Tell friends when I am online" (on)  '
+     'checkbox "Weekly summary by email" (on)\nlink "Log out"',
+     "nobody needs to know when I'm here", [], '{"a":"click","on":"Tell friends when I am online"}'),
     ('Window: Contacts\nedit "Search" (empty)  button "Add contact"', "find Priya", [], '{"a":"type","in":"Search","text":"Priya\\n"}'),
     ('Window: Contacts\nedit "Search" containing: Priya  button "Add contact"\nPriya Shah  |  button "Edit"',
      "find Priya", ["type “Priya” in “Search”"], '{"a":"done","text":"Found Priya Shah."}'),

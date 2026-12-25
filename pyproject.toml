@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "updraft"
-version = "0.5.2"
+version = "0.6.0"
 description = "Talk or type, and watch it happen: an open-source real-time computer-use agent."
 readme = "README.md"
 requires-python = ">=3.11"

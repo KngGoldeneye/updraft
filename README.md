@@ -35,6 +35,11 @@ cannot work in programs that do not describe themselves, such as most games and 
 
 It runs at low priority and leaves a processor core free, so the rest of your computer stays usable.
 
+**Everyday commands skip the model** and take a fraction of a second: "undo that", "copy", "save it", "new tab", "go back",
+"scroll down", "turn up the volume", "pause the music", "show the desktop", "close Notepad", "press control shift T",
+"type see you at eight", "open my downloads", "open YouTube", "google cheap flights to Rome", "play jazz on YouTube". So does
+naming a button or program.
+
 ### Talking to it
 
 Press the microphone, or **Ctrl+Alt+Space** from any program. The first time, it offers to download speech recognition
@@ -67,8 +72,8 @@ Nothing is downloaded, and your computer does no heavy work. On the 20 test requ
 
 **It sends Groq the words in the window you are using**, so do not choose it for private work. By default Groq does not
 keep them, and its terms bar it from training on them. The free plan allows 100 requests a day and 10 a minute; past that,
-Updraft uses the model on your computer, if you have downloaded one. Naming a button or program outright ("open
-Calculator", "press Save") uses no request at all.
+Updraft uses the model on your computer, if you have downloaded one. Everyday commands, and naming a button or program
+outright ("open Calculator", "press Save"), use no request at all.
 
 The installer is not code-signed, so Windows may say "Windows protected your PC". To go ahead, choose **More info**, then
 **Run anyway**. Only do this if you trust where you got the file.
@@ -157,9 +162,11 @@ An agent with your mouse can do anything you can. Updraft adds these checks on y
 
 - Buttons that look like send, pay, delete or similar, and risky shell commands, need your approval. The model can ask for
   more reviews but cannot skip these.
-- If the spot it is about to click has changed since it looked, it does not click.
+- If the spot it is about to click has changed since it looked, it does not click. On Windows it finds the button again
+  just before clicking.
+- It adds to a page of your writing and does not replace it, unless you select it first. Boxes of one line are replaced.
 - If a click changed nothing on screen, the same click is not sent again, so nothing is ordered or sent twice by mistake.
-- Its own control bar is blanked out of what the model sees, and clicks there are refused, so it cannot approve itself.
+- It cannot approve itself: its own bar is hidden from the model. If the bar covers a button, it moves aside.
 
 These have limits. The button check relies on the model naming what it clicks honestly and in English, and a web page can try to mislead the
 model. Do not leave it unattended with accounts or files you care about.
@@ -204,6 +211,7 @@ The desktop tests use a real display, a real app and real input; only the model 
 | File | Job |
 | --- | --- |
 | `reader.py`, `windows.py`, `text_session.py` | the quick way: reading the window as text (Windows) |
+| `instant.py`, `names.py` | commands that need no model, and which program or place a name means |
 | `models.py`, `online.py` | the models to choose from |
 | `voice.py`, `spoken.py`, `attention.py` | hearing, splitting a request into steps, and deciding whether it was meant for it |
 | `screen.py` | live capture and change detection |

@@ -16,11 +16,11 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Updraft\app"
 AutoCloseWindow true
 ShowInstDetails nevershow
-BrandingText "Updraft 0.5.2"
-VIProductVersion "0.5.2.0"
+BrandingText "Updraft 0.6.0"
+VIProductVersion "0.6.0.0"
 VIAddVersionKey ProductName "Updraft"
 VIAddVersionKey FileDescription "Updraft installer"
-VIAddVersionKey FileVersion "0.5.2"
+VIAddVersionKey FileVersion "0.6.0"
 VIAddVersionKey LegalCopyright "MIT License"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Updraft"
 !define RUN '"$INSTDIR\python\pythonw.exe" -m updraft.launch'
@@ -75,7 +75,7 @@ Section
   Delete "$SMPROGRAMS\Updraft\Updraft with voice.lnk"      ; from 0.2: voice is now a button in the bar
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Updraft"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.5.2"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.6.0"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\updraft.ico"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

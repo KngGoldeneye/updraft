@@ -74,7 +74,8 @@ def test_places():
 @pytest.mark.parametrize("role,label,asks", [
     ("button", "Send", True), ("button", "Delete", True), ("menuitem", "Delete", True), ("link", "Buy now", True), ("button", "Allow", True),
     ("menuitem", "Format", False), ("listitem", "order form.docx", False), ("tab", "Your order", False), ("menuitem", "Replace...", False),
-    ("treeitem", "Sent", False), ("button", "Replace all", True)])
+    ("treeitem", "Sent", False), ("listitem", "Delete", True), ("listitem", "Send now", True),
+    ("listitem", "Delete permanently", True), ("tab", "Buy", True), ("button", "Replace all", True)])
 def test_only_asks_when_it_matters(role, label, asks):
     assert bool(Gate().review(Action("click", {"on": label, "role": role}))) is asks
 
