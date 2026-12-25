@@ -29,7 +29,7 @@ Measured without a graphics card, on 4 processor cores, with 20 requests written
 will differ. You can switch models, or free up the space of one you no longer use, from the sliders button in the bar.
 
 **It does not look at pictures of your screen.** It reads the names of buttons, boxes and labels that Windows gives to
-screen readers, which is why small models are quick and why nothing on your screen leaves your computer. The catch: it
+screen readers, which is why small models are quick. With Quick and Careful, nothing on your screen leaves your computer. The catch: it
 cannot work in programs that do not describe themselves, such as most games and some drawing apps.
 
 It runs at low priority and leaves a processor core free, so the rest of your computer stays usable.
@@ -39,15 +39,28 @@ It runs at low priority and leaves a processor core free, so the rest of your co
 Press the microphone, or **Ctrl+Alt+Space** from any program. The first time, it offers to download speech recognition
 (57 MB, English), which also runs on your computer.
 
-- Just say what you want: "open Calculator", "go to example dot com", "type hello, how are you". It starts about half a
-  second after you pause, and keeps listening.
+- Just say what you want: "open Calculator", "go to example dot com", "type hello, how are you".
+- **It starts while you are still talking.** In "open Calculator, press seven, then press plus", Calculator opens before
+  you have finished. "No, open Notepad instead" drops what it was doing.
 - Say "**stop**" at any time. Esc twice also works, and never mishears you.
 - When it asks before sending or deleting, answer "yes" or "no".
-- It reads its replies aloud with Windows' own voice. The speaker button turns that off.
 - It stops listening by itself after three quiet minutes.
 
-While it listens, it takes anything it hears as meant for it, so turn it off before a phone call. Headphones help it
-tell your voice from its own.
+**Who it listens to.** It ignores noise and most talk that does not sound like an instruction. For more certainty, press
+the sliders button and choose Voice:
+
+- **Only when I say its name.** Call it what you like: "Jarvis, open Notepad". Or say the name, then the request.
+- **Only my voice.** Read four lines aloud and it learns to tell you from other people (a 40 MB download). On recordings
+  of 40 people it accepted the right person 97% of the time, and somebody else 2% of the time. It is a convenience, not
+  a lock. Your voice is kept as 192 numbers on your computer.
+
+### The online model
+
+The third choice in the picker uses GPT-OSS 120B on [Groq](https://groq.com), with your own free key (no payment card).
+Nothing is downloaded, and your computer does no heavy work. **It sends Groq the words in the window you are using**, so do
+not choose it for private work. By default Groq does not keep them, and its terms bar it from training on them. The free
+plan allows 100 requests a day; after that Updraft uses the model on your computer, if you have downloaded one. This has
+been tested against stand-in replies, not yet against the real service.
 
 The installer is not code-signed, so Windows may say "Windows protected your PC". To go ahead, choose **More info**, then
 **Run anyway**. Only do this if you trust where you got the file.
@@ -183,7 +196,8 @@ The desktop tests use a real display, a real app and real input; only the model 
 | File | Job |
 | --- | --- |
 | `reader.py`, `windows.py`, `text_session.py` | the quick way: reading the window as text (Windows) |
-| `models.py` | the models to choose from |
+| `models.py`, `online.py` | the models to choose from |
+| `voice.py`, `spoken.py`, `attention.py` | hearing, splitting a request into steps, and deciding whether it was meant for it |
 | `screen.py` | live capture and change detection |
 | `actions.py` | the action language and its validation |
 | `brains.py`, `realtime.py` | model connections |
@@ -192,6 +206,6 @@ The desktop tests use a real display, a real app and real input; only the model 
 | `safety.py` | what needs approval |
 | `launch.py`, `packaging/` | the Windows installer and its first run |
 | `ui.py`, `look.py`, `setup_window.py` | the bar, the drawing layer, the ribbon, the first-run window |
-| `app.py`, `voice.py` | putting it together, speech |
+| `app.py` | putting it together |
 
 MIT licensed.
