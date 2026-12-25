@@ -105,8 +105,30 @@ def main():
     check("downloads it", wait(lambda: list((home / "models" / "updraft").glob("*/encoder.onnx")), 300))
     time.sleep(6)
     shot("8-voice")         # these machines have no microphone, so this shows what it says then
-    check("carries on without a microphone", "Request" in names() and "Change the AI model" in names(), names())
-    click("change the ai model", window())
+    check("carries on without a microphone", "Request" in names() and "Settings" in names(), names())
+    click("settings", window())
+    time.sleep(1)
+    shot("9-menu")
+
+    def pick(label):
+        """An entry in the menu, which is a window of its own."""
+        for h, _ in windows.windows():
+            for e in windows.Reader().window(h):
+                if label.lower() in e.name.lower() and windows._program(h).startswith("python"):
+                    mouse.Controller().position = tuple(map(int, e.center))
+                    time.sleep(0.2)
+                    mouse.Controller().click(mouse.Button.left)
+                    return True
+        return False
+    check("has a menu", pick("Voice"))
+    check("opens the voice window", wait(lambda: window("Updraft voice"), 10))
+    time.sleep(1)
+    shot("10-voice-window")
+    windows.user32.PostMessageW(window("Updraft voice"), 0x10, 0, 0)
+    time.sleep(1)
+    click("settings", window())
+    time.sleep(1)
+    pick("AI model")
     time.sleep(5)
     shot("6-switch")
     check("can go back to the picker", "Start" in names())

@@ -6,12 +6,14 @@ import sys
 import threading
 import time
 
+from . import models
 from .config import Config
 from .control import Guard, Hands
 from .screen import Screen
 
 
 QUIET_FOR = 180           # seconds without a word before the microphone turns itself off
+CALLED_FOR = 8            # seconds after its name on its own in which anything said is for it
 CHANGE_MODEL = 77        # run_ui's answer when the user wants the model picker
 
 
@@ -30,6 +32,11 @@ class Engine:
         from .voice import Speaker
         self.speaker, self.talk_back = Speaker(), False
         self.heard_at = self.stopped_at = self.asking_since = 0.0
+        self.called_at = 0.0    # when its name was last said on its own
+        self.is_me: bool | None = None      # for the phrase being said, once checked
+        self.learning = None    # while being taught a voice: gets each phrase, and its sound
+        self.ears = None
+        self.set_attention()
         self.sent = 0           # steps of the phrase being said that are already under way
 
     def start(self):
@@ -62,64 +69,129 @@ class Engine:
         except RuntimeError:
             pass        # loop stopped by quit()
 
+    def set_attention(self):
+        """Take up the choices made in the Voice window."""
+        from .attention import VoicePrint
+        kept = models.settings()
+        self.voiceprint = VoicePrint.load()
+        self.only_named = bool(kept.get("only_named"))
+        self.only_me = bool(kept.get("only_me")) and self.voiceprint.mine is not None
+
     def _start_voice(self):
         from . import voice
         if self.cfg.protocol == "realtime":
             self.mic = voice.Mic(24000, lambda pcm: self._call("audio", pcm))
             return
         import numpy as np
-        rec = voice.Recognizer(voice.ensure_model(lambda t: self.emit("caption", text=t)), self.heard, self.phrase,
-                               self.complete, self.speech_began)
+        if self.only_me:
+            self.voiceprint.prepare(lambda t: self.emit("caption", text=t))
+        rec = self.ears = voice.Recognizer(voice.ensure_model(lambda t: self.emit("caption", text=t)), self.heard, self.phrase,
+                                           self.complete, self.speech_began)
         self.mic = voice.Mic(16000, lambda pcm: rec.feed(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768))
 
     # --- what the recogniser hears, on the microphone's thread
     def speech_began(self):
-        self.sent = 0
-        if hasattr(self.session, "look_ahead") and not (self.speaker.speaking or self.asking_since):
+        self.sent, self.is_me = 0, None
+        if hasattr(self.session, "look_ahead") and not (self.speaker.speaking or self.asking_since or self.learning
+                                                        or self.only_named or self.only_me):
             self._call("look_ahead")
+
+    def _names(self) -> list[str]:
+        kept = models.settings()
+        return [kept.get("name") or "Updraft", *kept.get("heard_as", [])]
+
+    def _my_voice(self, final: bool) -> bool | None:
+        """Whether this is the voice it was taught. None while there is too little to go by."""
+        if not self.only_me:
+            return True
+        if self.is_me is None:
+            sound = self.ears.heard_sound()
+            if len(sound) < 12800 and not final:
+                return None
+            self.is_me = self.voiceprint.is_me(sound)
+        return self.is_me
+
+    def _meant(self, text: str, final: bool) -> str | None:
+        """The request, without its name, if these words were for Updraft."""
+        from .attention import address, sounds_like_a_request
+        from .spoken import steps
+        rest = address(text, self._names())
+        called = time.monotonic() - self.called_at < CALLED_FOR
+        if rest is None and self.only_named and not called:
+            return None
+        if not self._my_voice(final):
+            return None
+        if rest is not None:
+            return rest
+        if called or (steps(text) and sounds_like_a_request(steps(text)[0])):
+            return text
+        return text if hasattr(self.session, "complete") and self.session.complete(text) else None
 
     def heard(self, text: str):
         """Words so far, while the user is still talking. Every step but the last is finished."""
         from .spoken import correction, steps
         from .voice import STOP, plain, tidy
-        self.heard_at = time.monotonic()
+        if self.learning:
+            return
         if STOP.match(plain(text)):
             self._voice_stop()              # do not wait for the pause at the end of the phrase
-        elif not self.speaker.speaking:     # otherwise it is probably hearing itself
-            self.emit("partial", text=text)
-            if not self.asking_since and hasattr(self.session, "add") and not correction(tidy(text)):
-                for step in steps(tidy(text))[self.sent:-1]:
-                    self.sent += 1
-                    self._call("add", step)
+            return
+        if self.speaker.speaking or self.asking_since:
+            return                          # probably hearing itself
+        rest = self._meant(tidy(text), False)
+        if rest is None:
+            return
+        self.emit("partial", text=rest or text)
+        if hasattr(self.session, "add") and not correction(rest):
+            for step in steps(rest)[self.sent:-1]:
+                self.sent += 1
+                self._call("add", step)
 
     def complete(self, text: str) -> bool:
         """After the shortest of quiets: is this plainly all there is?"""
+        from .attention import address
         from .voice import NO, STOP, YES, plain, tidy
+        if self.learning:
+            return False
         words = plain(text)
         if STOP.match(words) or (self.asking_since and (YES.match(words) or NO.match(words))):
             return True
-        return hasattr(self.session, "complete") and self.session.complete(tidy(text))
+        rest = address(tidy(text), self._names())
+        return hasattr(self.session, "complete") and self.session.complete(tidy(text) if rest is None else rest)
 
     def phrase(self, text: str):
+        from .attention import address
         from .spoken import steps
         from .voice import FILLER, NO, STOP, YES, plain, tidy
+        if self.learning:
+            self.learning(tidy(text), self.ears.heard_sound())
+            return
         words, sent, self.sent = plain(text), self.sent, 0
         self.heard_at = time.monotonic()
-        if STOP.match(words):
-            self._voice_stop()
+        named = address(tidy(text), self._names())
+        if STOP.match(words) or (named and STOP.match(plain(named))):
+            self._voice_stop()              # from anyone, however it is set: stopping is always safe
         elif self.asking_since:
             # Only an answer given after the question was on screen counts.
-            if self.heard_at - self.asking_since > 0.8 and (YES.match(words) or NO.match(words)):
+            if self.heard_at - self.asking_since > 0.8 and (YES.match(words) or NO.match(words)) and self._my_voice(True):
                 self.answer(bool(YES.match(words)))
                 self.speaker.hush()
         elif self.speaker.speaking:
             pass
         elif sent:
-            for step in steps(tidy(text))[sent:]:
+            for step in steps(tidy(text) if named is None else named)[sent:]:
                 self._call("add", step)
         elif words and not FILLER.match(words) and not YES.match(words) and not NO.match(words):
-            self.emit("partial", text=text)
-            self.submit(tidy(text))
+            rest = self._meant(tidy(text), True)
+            if rest:
+                self.called_at = 0.0
+                self.emit("partial", text=rest)
+                self.submit(rest)
+            elif rest == "":
+                self.called_at = self.heard_at
+                self.emit("called")
+            else:
+                self.emit("not_for_me", text=text)
 
     def _voice_stop(self):
         now = time.monotonic()
@@ -188,7 +260,6 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False, brain
     from PySide6.QtCore import QRectF, QTimer
     from PySide6.QtWidgets import QApplication
 
-    from . import models
     from .ui import Bar, Bus, Overlay, can_overlay, screen_for
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -225,8 +296,6 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False, brain
             overlay.say(text)
 
     engine.talk_back = engine.speaker.available() and bool(models.settings().get("speak", True))
-    bar.speak_btn.setChecked(engine.talk_back)
-    bar.can_speak = engine.speaker.available()
 
     def on_event(kind, d):
         a = d.get("action")
@@ -260,9 +329,16 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False, brain
         elif kind == "partial":
             bar.status(d["text"], "listen", keep_end=True)
         elif kind in ("hearing", "listening"):
-            bar.status("Listening. Say “stop” to stop me.", "listen")
+            bar.status(f"Say “{engine._names()[0]}”, then what you want." if engine.only_named
+                       else "Listening. Say “stop” to stop me.", "listen")
         elif kind == "yield":
             bar.status("You have the mouse. I’ll wait.", "wait")
+        elif kind == "called":
+            bar.status("Yes? I’m listening.", "listen")
+            engine.reply("Yes?")
+        elif kind == "not_for_me":
+            if not bar.busy and not engine.only_named and not engine.only_me:
+                bar.status("Not for me, I think: " + d["text"], "listen")
         elif kind == "no_voice":
             bar.mic_btn.setChecked(False)
             caption(d["text"])          # in full above the bar, which has room for only a few words
@@ -312,15 +388,15 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False, brain
 
     bar.mic.connect(listen)
 
-    def speak(on):
-        engine.talk_back = on
-        models.remember(speak=on)
-        if on:
-            threading.Thread(target=engine.speaker.warm, daemon=True).start()
-        else:
-            engine.speaker.hush()
+    def voice_window():
+        from .voice_window import VoiceWindow
+        if not getattr(bar, "voice_window", None):
+            bar.voice_window = VoiceWindow(engine, lambda: bar.mic_btn.setChecked(True))
+        bar.voice_window.show()
+        bar.voice_window.raise_()
+        bar.voice_window.activateWindow()
 
-    bar.speak_btn.toggled.connect(speak)
+    bar.voice.connect(voice_window)
 
     def quiet():
         if engine.mic and engine.mic.on and not bar.busy and time.monotonic() - engine.heard_at > QUIET_FOR:
@@ -340,7 +416,7 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False, brain
     code = app.exec()
     bus.event.disconnect(on_event)
     engine.quit()
-    for window in (bar, overlay):
+    for window in (getattr(bar, "voice_window", None), bar, overlay):
         if window:
             window.hide()
             window.deleteLater()

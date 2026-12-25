@@ -63,38 +63,48 @@ def available() -> bool:
     return bool(find_spec("sounddevice") and find_spec("sherpa_onnx"))
 
 
-def ensure_model(report=lambda text: None) -> Path:
-    folder = cache_dir() / NAME
-    if have_model():
-        return folder
-    cache_dir().mkdir(parents=True, exist_ok=True)
-    part = cache_dir() / (NAME + ".part")
-    digest, got = hashlib.sha256(), 0
+def fetch(url: str, sha256: str, to: Path, percent):
+    """Download one file, and keep it only if it is exactly the one expected."""
+    to.parent.mkdir(parents=True, exist_ok=True)
+    part = to.with_name(to.name + ".part")
+    digest, got, shown = hashlib.sha256(), 0, -1
     try:
-        with urllib.request.urlopen(URL, timeout=30) as r, open(part, "wb") as f:
+        with urllib.request.urlopen(url, timeout=30) as r, open(part, "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
-            shown = -1
             while chunk := r.read(1 << 20):
                 f.write(chunk)
                 digest.update(chunk)
                 got += len(chunk)
                 if total and (pct := got * 100 // total) // 5 != shown:
                     shown = pct // 5
-                    report(f"Downloading speech recognition, {pct}%")
-        if digest.hexdigest() != SHA256:
-            raise VoiceError("the speech model download did not match its checksum")
-        staging = cache_dir() / (NAME + ".tmp")
-        with tarfile.open(part) as tar:
+                    percent(pct)
+        if digest.hexdigest() != sha256:
+            raise VoiceError("The download was damaged. Please try again.")
+        part.replace(to)
+    except OSError as e:
+        raise VoiceError("I can’t download that. Check your internet connection and try again.") from e
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def ensure_model(report=lambda text: None) -> Path:
+    folder = cache_dir() / NAME
+    if have_model():
+        return folder
+    archive, staging = cache_dir() / (NAME + ".tar.bz2"), cache_dir() / (NAME + ".tmp")
+    fetch(URL, SHA256, archive, lambda pct: report(f"Downloading speech recognition, {pct}%"))
+    try:
+        with tarfile.open(archive) as tar:
             tar.extractall(staging, [m for m in tar if m.name in {f"{NAME}/{n}" for n in NEEDED}], filter="data")
         shutil.rmtree(folder, ignore_errors=True)
         (staging / NAME).rename(folder)
         for name in OLD:                # nothing uses these any more
             shutil.rmtree(cache_dir() / name, ignore_errors=True)
     except OSError as e:
-        raise VoiceError(f"could not fetch the speech model: {e}") from e
+        raise VoiceError(f"I could not unpack speech recognition: {e}") from e
     finally:
-        part.unlink(missing_ok=True)
-        shutil.rmtree(cache_dir() / (NAME + ".tmp"), ignore_errors=True)
+        archive.unlink(missing_ok=True)
+        shutil.rmtree(staging, ignore_errors=True)
     return folder
 
 
@@ -180,10 +190,14 @@ class Recognizer:
                 self.hush.reset()
                 self._end(text)
 
+    def heard_sound(self) -> np.ndarray:
+        """The phrase being said, as sound. For on_partial, on_phrase and complete to look into."""
+        return np.concatenate(self.sound) if self.sound else np.zeros(0, np.float32)
+
     def _end(self, text: str):
-        self.sound = None
         if text:
             self.on_phrase(text)
+        self.sound = None
 
     def _words(self) -> str:
         """Everything said in this phrase so far. The model hears in long gulps; silence in one go

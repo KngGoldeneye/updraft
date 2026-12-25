@@ -90,7 +90,7 @@ def voice_checks(updraft):
     def phrase(text):
         heard.append(text)
         engine.phrase(text)
-    ears = voice.Recognizer(folder, engine.heard, phrase)
+    ears = engine.ears = voice.Recognizer(folder, engine.heard, phrase, engine.complete, engine.speech_began)
 
     def speak(text, name):
         file = work / "say.wav"
@@ -136,6 +136,54 @@ $v.SetOutputToWaveFile('{file}', $f); $v.Speak('{text}'); $v.Dispose()"""], chec
     updraft.events.clear()
     speak("Stop.", names[-1])
     check("stops by voice", "stopped" in [k for k, _ in updraft.events], heard[-1:])
+
+    # several steps in one breath
+    windows.switch_to("Target")
+    time.sleep(1)
+    updraft.events.clear()
+    done_talking = []
+
+    def watch():
+        while not done_talking:
+            if any(k == "act" for k, _ in updraft.events):
+                done_talking.append("acted first")
+            time.sleep(0.02)
+    threading.Thread(target=watch, daemon=True).start()
+    speak("Open Calculator, press seven, then press multiply, then press eight, then press equals.", names[-1])
+    done_talking.append("talked first")
+    check("starts before the sentence is over", done_talking[0] == "acted first")
+    time.sleep(12)
+    text = look("Calculator, by voice").text
+    check("does all five steps", "56" in text, heard[-1:])
+
+    # who it listens to, and what it is called
+    from updraft import attention
+    print("voice matching:", end=" ")
+    engine.voiceprint = attention.VoicePrint()
+    engine.voiceprint.prepare(print)
+    taught = []
+    engine.learning = lambda text, sound: taught.append(sound)
+    for line in ("Updraft, open my email.", "Updraft, find the letter I wrote last week.", "Updraft, scroll down and read me the news."):
+        speak(line, names[0])
+    engine.learning = None
+    engine.voiceprint.learn(taught)
+    engine.only_me = True
+    for name, ours in ((names[0], True), (names[-1], False)):
+        updraft.events.clear()
+        speak("Open Settings.", name)
+        time.sleep(3)
+        check(f"{'listens to' if ours else 'ignores'} {name}", any(k == "act" for k, _ in updraft.events) is ours, heard[-1:])
+    engine.only_me, engine.only_named = False, True
+    for line, ours in (("Open Notepad.", False), ("Updraft, open Notepad.", True)):
+        updraft.events.clear()
+        speak(line, names[-1])
+        time.sleep(3)
+        check(f"by name: {line}", any(k == "act" for k, _ in updraft.events) is ours, heard[-1:])
+    engine.only_named = False
+    updraft.events.clear()
+    speak("I think she said it closes at nine.", names[0])
+    time.sleep(2)
+    check("ignores people talking", not any(k == "act" for k, _ in updraft.events), heard[-1:])
 
     os.environ["UPDRAFT_VOICE_FILE"] = str(work / "reply.wav")
     speaker = voice.Speaker()

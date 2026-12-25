@@ -5,11 +5,11 @@ import math
 import sys
 import time
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QMenu, QVBoxLayout, QWidget
 
-from .look import CLOUD, DUSK, HAZE, NAVY, RIBBON, Button, Ribbon, calm, font, paint_ribbon
+from .look import CLOUD, DUSK, HAZE, NAVY, RIBBON, SKY, Button, Ribbon, calm, font, paint_ribbon
 
 TOP = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
 
@@ -187,6 +187,7 @@ class Bar(QWidget):
     mic = Signal(bool)
     moved = Signal()
     models = Signal()
+    voice = Signal()
     EDGE = 14            # room for the shadow
     PROMPT = "What should I do?"
 
@@ -214,18 +215,16 @@ class Bar(QWidget):
         self.mic_btn = self._button("", None, kind="bare", icon="mic", tip="Listen")
         self.mic_btn.setCheckable(True)
         self.mic_btn.setVisible(has_mic)
-        self.has_mic, self.can_speak = has_mic, False
-        self.speak_btn = self._button("", None, kind="quiet", icon="speaker", tip="Read replies aloud")
-        self.speak_btn.setCheckable(True)
-        self.speak_btn.hide()           # it only matters while listening
+        self.has_mic = has_mic
         self.mic_btn.toggled.connect(self._mic)
-        self.models_btn = self._button("", self.models.emit, kind="bare", icon="models", tip="Change the AI model", color=DUSK)
+        self.more_btn = self._button("", self._menu, kind="bare", icon="models", tip="Settings", color=DUSK)
         self.can_change_model = can_change_model
+        self.more_btn.setVisible(can_change_model or has_mic)
         close = self._button("", self.close, kind="bare", icon="close", tip="Quit Updraft", color=DUSK)
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        for item in (self.ribbon, self.entry, self.speak_btn, self.mic_btn, self.go, self.stop_btn, self.models_btn, close):
+        for item in (self.ribbon, self.entry, self.mic_btn, self.go, self.stop_btn, self.more_btn, close):
             row.addWidget(item)
 
         self.review = QWidget()
@@ -270,6 +269,18 @@ class Bar(QWidget):
             b.clicked.connect(lambda *_: action())
         return b
 
+    def _menu(self):
+        menu = QMenu(self)
+        menu.setFont(font(15))
+        menu.setStyleSheet(f"QMenu {{ background: {CLOUD}; color: {NAVY}; border: 1px solid {SKY}; padding: 6px; }}"
+                           f"QMenu::item {{ padding: 9px 26px 9px 16px; }} QMenu::item:selected {{ background: {HAZE}; }}")
+        if self.can_change_model:
+            menu.addAction("AI model…", self.models.emit)
+        if self.has_mic:
+            menu.addAction("Voice…", self.voice.emit)
+        size = menu.sizeHint()
+        menu.popup(self.more_btn.mapToGlobal(QPoint(self.more_btn.width() - size.width(), -size.height() - 6)))
+
     # --- what it shows
     def status(self, text: str, state: str = "", keep_end=False):
         """Shown in the empty text field, so there is one place to look and to type."""
@@ -291,14 +302,12 @@ class Bar(QWidget):
         self.stop_btn.setVisible(self.busy and not typing)
         listening = self.mic_btn.isChecked()
         self.go.setVisible(typing or not (self.busy or listening))
-        self.models_btn.setVisible(self.can_change_model and not listening)
         self.go.setEnabled(typing)
 
     def _mic(self, on: bool):
         tip = "Stop listening" if on else "Listen"
         self.mic_btn.setToolTip(tip)
         self.mic_btn.setAccessibleName(tip)
-        self.speak_btn.setVisible(on and self.can_speak)
         self._refresh()
         self.layout().activate()        # so the text below is fitted to the room there now is
         if not self.busy:
