@@ -140,6 +140,14 @@ def everyday(updraft):
     windows.switch_to("Target")
     time.sleep(0.5)
     shot("9-everyday")
+    for request in ("scroll down", "turn up the volume", "mute the sound", "show the desktop"):
+        updraft.ask(request, limit=20)
+        said = [d["action"].text for k, d in updraft.events if k == "say"]
+        check(request, len(said) == 1 and not any(w in said[0] for w in ("could not", "stuck")), said)
+    time.sleep(1)
+    check("the desktop is showing", all(windows.user32.IsIconic(h) or not windows._usable(h) for h, t in windows.windows() if t == "Target"))
+    windows.switch_to("Target")
+    time.sleep(0.5)
 
 
 def voice_checks(updraft):

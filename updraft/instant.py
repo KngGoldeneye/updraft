@@ -56,6 +56,14 @@ SHORTCUTS = {
 }
 _WHOLE = {phrase: what for phrases, what in SHORTCUTS.items() for phrase in phrases.split("|")}
 
+
+
+def is_everyday(said: str) -> bool:
+    """Whether words overheard in a room are one of these. A lone "back" or "skip" is too likely to be talk."""
+    low = " ".join(re.sub(r"[,.]", " ", _said(said).lower()).split())
+    return low in _WHOLE and (" " in low or low in ("louder", "quieter", "mute", "unmute", "undo", "screenshot"))
+
+
 KEY_WORDS = {"enter": "enter", "return": "enter", "escape": "esc", "esc": "esc", "tab": "tab", "space": "space", "space bar": "space",
              "spacebar": "space", "backspace": "backspace", "delete": "delete", "up": "up", "down": "down", "left": "left",
              "right": "right", "up arrow": "up", "down arrow": "down", "left arrow": "left", "right arrow": "right",

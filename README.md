@@ -22,12 +22,15 @@ Updraft then asks which free AI model you want, and downloads only that one:
 
 | Model | Download | Memory | Right first step | Time per step |
 | --- | --- | --- | --- | --- |
-| **Quick** (Qwen3.5 2B) | 1.3 GB | about 3 GB | 16 of 20 | 1.4 s |
-| **Careful** (Qwen3.5 4B) | 2.7 GB | about 6 GB | 18 of 20 | 3.6 s |
+| **Quick** (Qwen3.5 2B) | 1.3 GB | about 3 GB | 18 of 24 | 1.9 s |
+| **Careful** (Qwen3.5 4B) | 2.7 GB | about 6 GB | 24 of 24 | 4.4 s |
+| **Online** (GPT-OSS 120B, see below) | nothing | nothing | 23 of 24 | 0.3 s |
 
-Measured without a graphics card, on 4 processor cores, with 20 requests written after the design was settled. Your times
-will differ. **Which to choose.** Quick is small and makes mistakes, so keep requests short, and name things as they are written on the
-screen. If it gets things wrong too often, use Careful, or Online, which got all 20 right. You can switch models, or free up the space of one you no longer use, from the sliders button in the bar.
+Measured without a graphics card, on 4 processor cores, with 24 loosely worded requests such as "no more beeping please",
+written before the instructions to the models were last improved. Your times will differ.
+
+**Which to choose.** Quick suits most computers, but it makes mistakes when you do not use the words on the screen. If it
+gets things wrong too often, use Online, or Careful if you have the memory for it. You can switch models, or free up the space of one you no longer use, from the sliders button in the bar.
 
 **It does not look at pictures of your screen.** It reads the names of buttons, boxes and labels that Windows gives to
 screen readers, which is why small models are quick. With Quick and Careful, nothing on your screen leaves your computer. The catch: it
@@ -67,7 +70,7 @@ themselves.
 ### The online model
 
 The third choice in the picker uses GPT-OSS 120B on [Groq](https://groq.com), with your own free key (no payment card).
-Nothing is downloaded, and your computer does no heavy work. On the 20 test requests above it got all 20 right, in about
+Nothing is downloaded, and your computer does no heavy work. On the test requests above it got 23 of 24 right, in about
 0.3 seconds each.
 
 **It sends Groq the words in the window you are using**, so do not choose it for private work. By default Groq does not

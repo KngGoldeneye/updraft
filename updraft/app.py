@@ -129,6 +129,7 @@ class Engine:
     def _meant(self, text: str, final: bool) -> str | None:
         """The request, without its name, if these words were for Updraft."""
         from .attention import address, sounds_like_a_request
+        from .instant import is_everyday
         from .spoken import steps
         rest = address(text, self._names())
         called = time.monotonic() - self.called_at < CALLED_FOR
@@ -138,7 +139,7 @@ class Engine:
             return None
         if rest is not None:
             return rest
-        if called or (steps(text) and sounds_like_a_request(steps(text)[0])):
+        if called or is_everyday(text) or (steps(text) and sounds_like_a_request(steps(text)[0])):
             return text
         return text if hasattr(self.session, "complete") and self.session.complete(text) else None
 

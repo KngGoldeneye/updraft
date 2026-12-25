@@ -1,8 +1,8 @@
 """The AI models people can choose from, and what is on this computer.
 
-Nothing here is downloaded until it is chosen. `score` is how many of 20 test requests (made up
-after the design was settled, on windows it had not seen) got the right first step.
-Tried and left out: Qwen3.5 0.8B (10 of 20) and Gemma 4 E2B (15 of 20, for a 3.1 GB download).
+Nothing here is downloaded until it is chosen. `score` is how many of 24 loosely worded test
+requests (made up before the instructions were last improved, on windows it had not seen) got the right first step.
+Tried earlier on 20 others and left out: Qwen3.5 0.8B (10 of 20) and Gemma 4 E2B (15 of 20, for a 3.1 GB download).
 """
 from __future__ import annotations
 
@@ -33,10 +33,10 @@ class Model:
 ONLINE = Model("online", "Online", "GPT-OSS 120B", "The cleverest and fastest. Uses your own free Groq key.", 0, 0, 0, "", "")
 HOST = "https://huggingface.co/unsloth"
 MODELS = {m.key: m for m in (
-    Model("quick", "Quick", "Qwen3.5 2B", "Best for most computers. Good at short, clear requests.", 16, 2.8, 1280835840,
+    Model("quick", "Quick", "Qwen3.5 2B", "Best for most computers. Good at short, clear requests.", 18, 2.8, 1280835840,
           "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
           f"{HOST}/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf"),
-    Model("careful", "Careful", "Qwen3.5 4B", "Makes fewer mistakes, but takes over twice as long.", 18, 5.9, 2740937888,
+    Model("careful", "Careful", "Qwen3.5 4B", "Makes fewer mistakes, but takes over twice as long.", 24, 5.9, 2740937888,
           "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
           f"{HOST}/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf"),
 )}

@@ -1,7 +1,7 @@
 import pytest
 
 from updraft.actions import Action
-from updraft.instant import instant
+from updraft.instant import instant, is_everyday
 from updraft.names import choose_program, folder, matching, web_address
 from updraft.reader import Element, Page, lay_out
 from updraft.safety import Gate
@@ -84,3 +84,8 @@ def test_long_pages_are_kept_short():
     article = [Element("text", f"Sentence number {i} of a very long article about nothing much.", (0, i * 20, 600, i * 20 + 15)) for i in range(900)]
     page = lay_out("Article", [*article, Element("button", "Subscribe", (0, 30000, 90, 30020))])
     assert len(page.text) < 4000 and "Subscribe" in page.items
+
+
+def test_overheard():
+    assert all(map(is_everyday, ("Volume up", "louder", "next song", "Undo that", "go back please")))
+    assert not any(map(is_everyday, ("back", "skip", "I went back", "forward", "play")))
