@@ -102,8 +102,8 @@ class Runner:
         while (now := time.monotonic()) - self.hands.guard.last_human < seconds and now - began < limit:
             await asyncio.sleep(0.05)
 
-    async def user_idle(self):
-        await self._quiet(IDLE_AFTER_HUMAN)
+    async def user_idle(self, seconds: float = IDLE_AFTER_HUMAN):
+        await self._quiet(seconds)
 
     async def settle(self, since: float):
         """Wait briefly for the screen to react to what was just done, then to hold still."""

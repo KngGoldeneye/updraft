@@ -21,6 +21,10 @@ RISKY_COMMAND = re.compile(
     r"\bdel\s+/|\bformat\s+\w:|\bRemove-Item\b|\bdrop\s+(table|database)\b|\btruncate\s+table\b|"
     r"\b(npm|twine|cargo)\s+publish\b|:\(\)\s*\{|\bfind\b.*-delete\b|>\s*/dev/sd)", re.I)
 
+# Choosing one of these only shows something: a document called "order form", the Format menu, a Replace dialog.
+ONLY_SHOWS = {"listitem", "treeitem", "tab", "edit", "document", "combobox", "slider", "text", "cell"}
+MENUS = re.compile(r"^(?:format|replace|share|find and replace|format painter|sort order|reset zoom|bookmarks?|address book)(?:\.\.\.|…)?$", re.I)
+
 MODS = {"cmd": "ctrl", "command": "ctrl", "meta": "ctrl", "super": "ctrl", "win": "ctrl", "control": "ctrl",
         "return": "enter", "del": "delete", "option": "alt"}
 RISKY_KEYS = {
@@ -40,7 +44,9 @@ class Gate:
         """Why this action needs approval, or '' if it can run."""
         if a.risk:
             return a.risk
-        if a.kind in ("click", "drag") and a.on and (m := RISKY_LABEL.search(a.on)):
+        if a.role in ONLY_SHOWS or (a.role and a.on and MENUS.match(a.on)):
+            pass
+        elif a.kind in ("click", "drag") and a.on and (m := RISKY_LABEL.search(a.on)):
             return f"“{m.group(0)}” may be hard to undo"
         if a.kind == "type":
             line = self.typed + a.text

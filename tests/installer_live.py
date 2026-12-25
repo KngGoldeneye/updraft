@@ -98,6 +98,57 @@ def main():
     out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Process llama-server | Select -Expand PriorityClass"],
                          capture_output=True, text=True).stdout.strip()
     check("engine runs at low priority", out == "BelowNormal", out)
+    # Its own bar on top of the button it is asked to press
+    subprocess.Popen(["calc.exe"])
+    wait(lambda: window("Calculator"), 15)
+    time.sleep(1.5)
+    calc = window("Calculator")
+    equals = next(e for e in windows.Reader().window(calc) if e.name == "7")
+    bar = next(e for e in windows.Reader().window(window()) if e.name == "Request")
+    frame = windows.wintypes.RECT()
+    windows.user32.GetWindowRect(calc, windows.byref(frame))
+    dx, dy = (int(bar.center[i] - equals.center[i]) for i in (0, 1))
+    windows.user32.SetWindowPos(windows.wintypes.HWND(calc), None, frame.left + dx, frame.top + dy, 0, 0, 0x15)
+    time.sleep(1)
+    shot("11-covered")
+
+    def ask(text):
+        click("request", window())
+        time.sleep(0.4)
+        windows.bring_forward(window())
+        keys.type(text)
+        time.sleep(0.2)
+        keys.tap(keyboard.Key.enter)
+    ask("press seven")
+    # The bar had the keyboard, so Calculator must be brought back and the bar moved
+    check("moves its bar out of the way", wait(lambda: any("7" == e.name for e in windows.Reader().window(calc) if e.role == "text")
+                                               or "7" in [e.name for e in windows.Reader().window(calc) if e.role == "text"], 12)
+          or any(e.value == "7" for e in windows.Reader().window(calc)),
+          [(e.role, e.name, e.value) for e in windows.Reader().window(calc) if e.role in ("text", "edit")])
+    shot("12-dodged")
+    windows.user32.PostMessageW(calc, 0x10, 0, 0)
+
+    # The engine falls over
+    subprocess.run(["taskkill", "/F", "/IM", "llama-server.exe"], capture_output=True)
+    time.sleep(1)
+    windows.switch_to("Notepad")
+    ask("write a short sentence about otters in the note")
+
+    def otters():
+        note = next((h for h, t in windows.windows() if t.endswith("Notepad")), 0)
+        return note and any("otter" in e.value.lower() for e in windows.Reader().window(note))
+    began = time.time()
+    check("recovers when the engine stops", wait(otters, 60), f"{time.time() - began:.1f}s")
+    time.sleep(3)
+
+    def busy_time():
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-Process pythonw,llama-server | Measure-Object CPU -Sum).Sum"],
+                             capture_output=True, text=True).stdout.strip().replace(",", ".")
+        return float(out or 0)
+    first = busy_time()
+    time.sleep(10)
+    share = (busy_time() - first) / 10
+    check("rests when idle", share < 0.1, f"{share:.1%} of one core")
     click("listen", window())
     check("asks before downloading speech recognition", wait(lambda: any("speech recognition" in n for n in names()), 10))
     shot("7-voice-question")

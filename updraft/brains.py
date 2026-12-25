@@ -76,7 +76,7 @@ class HttpBrain:
                     return
             except httpx.TransportError as e:
                 # Never retry once output has arrived: its actions may already have run.
-                if self.cfg.local and isinstance(e, httpx.ConnectError):
+                if self.cfg.backend == "ollama" and isinstance(e, httpx.ConnectError):
                     raise ModelError(f"no local model is running at {self.cfg.url}. Install Ollama from ollama.com, "
                                      f"then run: ollama pull {self.cfg.model_name}") from e
                 if started or attempt == 2:

@@ -24,9 +24,11 @@ class Guard:
         self.on_stop = on_stop
         self.last_human = 0.0
         self._ours: deque = deque(maxlen=600)     # (time, x, y) points we moved to
-        self._our_clicks = 0
+        self._our_clicks: deque = deque()         # when; Windows does not report every one back
         self._keys_until = 0.0
-        self._our_esc = 0
+        self._our_esc: deque = deque()
+        self._last: tuple | None = None           # where the pointer was last known to be
+        self._from: tuple | None = None           # where the user's hand was when it began to move
         self._esc_at = 0.0
         self._esc_heard = 0.0
         self._lock = threading.Lock()
@@ -56,27 +58,43 @@ class Guard:
 
     def will_click(self):
         with self._lock:
-            self._our_clicks += 1
+            self._our_clicks.append(time.monotonic())
 
     def will_key(self, is_esc=False):
         self._keys_until = time.monotonic() + 0.3
         if is_esc:
             with self._lock:
-                self._our_esc += 1
+                self._our_esc.append(time.monotonic())
 
     # --- listener callbacks
     def _move(self, x, y, *_):
         now = time.monotonic()
         if any(now - t < 1.5 and abs(x - px) <= 3 and abs(y - py) <= 3 for t, px, py in reversed(list(self._ours))):
+            self._last = (x, y)
             return
+        # A nudged table or a jittery touchpad is not somebody taking over.
+        if not self._from or now - self._from[0] > 0.6:
+            self._from = (now, *(self._last or (x, y)))
+        self._last = (x, y)
+        if abs(x - self._from[1]) + abs(y - self._from[2]) < 12:
+            return
+        self._from = (now, x, y)
         self.last_human = now
+
+    @staticmethod
+    def _was_ours(recent: deque) -> bool:
+        while recent and time.monotonic() - recent[0] > 1.5:
+            recent.popleft()
+        if recent:
+            recent.popleft()
+            return True
+        return False
 
     def _click(self, x, y, button, pressed, *_):
         if not pressed:
             return
         with self._lock:
-            if self._our_clicks:
-                self._our_clicks -= 1
+            if self._was_ours(self._our_clicks):
                 return
         self.last_human = time.monotonic()
 
@@ -88,8 +106,7 @@ class Guard:
             if echo:
                 return
             with self._lock:
-                if self._our_esc:
-                    self._our_esc -= 1
+                if self._was_ours(self._our_esc):
                     return
             if now - self._esc_at < ESC_WINDOW:
                 self._esc_at = 0.0
@@ -158,7 +175,9 @@ class Hands:
                  "cmd": K.cmd, "command": K.cmd, "super": K.cmd, "win": K.cmd, "meta": K.cmd,
                  "return": K.enter, "escape": K.esc, "del": K.delete, "pageup": K.page_up,
                  "pagedown": K.page_down, "arrowup": K.up, "arrowdown": K.down,
-                 "arrowleft": K.left, "arrowright": K.right}
+                 "arrowleft": K.left, "arrowright": K.right, "volume_up": K.media_volume_up,
+                 "volume_down": K.media_volume_down, "volume_mute": K.media_volume_mute, "media_play_pause": K.media_play_pause,
+                 "media_next": K.media_next, "media_previous": K.media_previous}
         name = name.strip()
         low = name.lower()
         if low in alias:
@@ -186,6 +205,13 @@ class Hands:
             for k in reversed(down):
                 self.kb.release(k)
             self.guard.will_key()
+
+    async def press_all(self, combo: str):
+        """"volume_up*5" is five presses; anything else is one."""
+        keys, _, times = combo.partition("*")
+        for _ in range(int(times) if times.isdigit() else 1):
+            await self.press(keys)
+            await asyncio.sleep(0.03)
 
     async def type(self, text: str):
         for ch in text.replace("\r\n", "\n"):
@@ -237,4 +263,4 @@ class Hands:
         elif a.kind == "type":
             await self.type(a.text)
         elif a.kind == "key":
-            await self.press(a.keys)
+            await self.press_all(a.keys)

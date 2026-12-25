@@ -14,6 +14,8 @@ ACTS_ON = {"button", "edit", "link", "checkbox", "radio", "tab", "menuitem", "li
            "combobox", "slider", "spinner", "document", "splitbutton", "cell"}
 MAX_ITEMS = 160
 MAX_TEXT = 70
+MAX_PLAIN = 2600        # letters of ordinary text kept from one window: long pages would swamp a small model
+MAX_PAGE = 11000
 
 
 @dataclass
@@ -99,7 +101,7 @@ def lay_out(title: str, elements: list[Element], others: list[str] = ()) -> Page
             rows[-1].append(e)
         else:
             rows.append([e])
-    page, lines = Page(title), []
+    page, lines, plain = Page(title), [], 0
     count: dict = {}
     for e in elements:
         count[e.role, e.name] = count.get((e.role, e.name), 0) + 1
@@ -111,10 +113,11 @@ def lay_out(title: str, elements: list[Element], others: list[str] = ()) -> Page
                 parts.append("|")           # a wide gap: another column
             edge = max(edge or 0, e.box[2])
             if e.role not in ACTS_ON:
-                if name and not (parts and name in parts[-1]):
+                if name and not (parts and name in parts[-1]) and plain < MAX_PLAIN:
+                    plain += len(name)
                     parts.append(name)
                 continue
-            if len(page.items) >= MAX_ITEMS:
+            if len(page.items) >= MAX_ITEMS or sum(map(len, lines)) > MAX_PAGE:
                 continue
             label = name
             if (not name or count[e.role, e.name] > 1) and (about := _belongs_to(e, elements)):
@@ -136,7 +139,7 @@ def lay_out(title: str, elements: list[Element], others: list[str] = ()) -> Page
             parts.pop()
         if parts:
             lines.append("  ".join(parts))
-    page.text = f"Window: {title}\n" + "\n".join(lines)
+    page.text = f"Window: {_short(title, 90)}\n" + "\n".join(lines)
     if others:
         page.text += "\nOther open windows: " + ", ".join(_short(o, 40) for o in others)
     return page

@@ -25,7 +25,11 @@ class Engine:
         if brain:
             brain.tell = lambda text: emit("caption", text=text)
         self.loop = asyncio.new_event_loop()
-        self.screen = Screen(cfg.monitor, cfg.fps, cfg.max_side)
+        if cfg.read:
+            from .windows import Desktop
+            self.screen = Desktop()
+        else:
+            self.screen = Screen(cfg.monitor, cfg.fps, cfg.max_side)
         self.guard = Guard(self.stop, on_hotkey, cfg.hotkey)
         self.mic = None
         self.session = None
@@ -218,7 +222,7 @@ class Engine:
 
     def reply(self, text: str):
         if self.talk_back and self.mic and self.mic.on:
-            self.speaker.say("Done." if text.startswith("Done:") else text)
+            self.speaker.say(text)
 
     def _call(self, method, *args):
         self.loop.call_soon_threadsafe(getattr(self.session, method), *args)
@@ -283,7 +287,7 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False, brain
     bus = Bus()
     engine = Engine(cfg, lambda kind, **d: bus.event.emit(kind, d), lambda: bus.event.emit("hotkey", {}), brain)
     engine.start()
-    where = screen_for(engine.screen.monitor)
+    where = app.primaryScreen() if cfg.read else screen_for(engine.screen.monitor)
     layered = can_overlay()
     bar = Bar(where, engine.can_listen(), layered, can_change_model)
     overlay = Overlay(where) if layered else None
@@ -367,6 +371,8 @@ def run_ui(cfg: Config, request: str = "", can_change_model: bool = False, brain
         elif kind == "review_over":
             engine.asking_since = 0.0
             bar.end_review()
+        elif kind == "dodge":
+            bar.dodge()
         elif kind == "release_focus":
             bar.release_focus()
         elif kind == "hotkey":

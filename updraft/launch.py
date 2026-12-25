@@ -284,10 +284,30 @@ def prepare(ask: bool) -> tuple[Model, LocalModel | None] | None:
     return result[0]
 
 
-def online_brain(started: list):
-    """The online model, with whatever is on this computer behind it."""
+def local_brain(engine: LocalModel, model: Model):
+    """Talks to the engine on this computer, and starts it again if it has fallen over."""
     from .brains import HttpBrain
     from .config import Config
+
+    class Brain(HttpBrain):
+        def __init__(self):
+            super().__init__(Config(backend="custom", base_url=engine.url + "/v1", model=model.full_name))
+            self.tell = lambda text: None
+
+        async def stream(self, system, history, extra=None):
+            if engine.proc.poll() is not None:
+                log.warning("the engine stopped with code %s; starting it again", engine.proc.returncode)
+                self.tell("The AI model stopped. Starting it again…")
+                await asyncio.to_thread(engine.start)
+                self.cfg.base_url = engine.url + "/v1"
+            async for text in super().stream(system, history, extra):
+                yield text
+    os.environ["UPDRAFT_API_KEY"] = engine.key
+    return Brain()
+
+
+def online_brain(started: list):
+    """The online model, with whatever is on this computer behind it."""
     from .online import BoostBrain, GroqBrain, load_key
 
     async def local():
@@ -297,8 +317,7 @@ def online_brain(started: list):
         engine = LocalModel(models.path(ready[0]))
         started.append(engine)
         await asyncio.to_thread(engine.start)
-        os.environ["UPDRAFT_API_KEY"] = engine.key
-        return HttpBrain(Config(backend="custom", base_url=engine.url + "/v1", model=ready[0].full_name))
+        return local_brain(engine, ready[0])
     return BoostBrain(GroqBrain(load_key()), local, lambda text: None)
 
 
@@ -345,8 +364,8 @@ def main(argv=None) -> int:
             settings = {"backend": "custom", "read": True, "model": model.full_name, "fps": 5.0}
             if engine:
                 started.append(engine)
-                os.environ["UPDRAFT_API_KEY"] = engine.key
-                code = run_ui(config.load({**settings, "base_url": engine.url + "/v1"}), can_change_model=True)
+                code = run_ui(config.load({**settings, "base_url": engine.url + "/v1"}), can_change_model=True,
+                              brain=local_brain(engine, model))
             else:
                 code = run_ui(config.load({**settings, "base_url": "online"}), can_change_model=True, brain=online_brain(started))
             while started:

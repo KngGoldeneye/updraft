@@ -73,6 +73,72 @@ class App:
         return did
 
 
+def everyday(updraft):
+    """What people do all day, and the ways it could go wrong."""
+    def note():
+        windows.switch_to("Notepad")
+        time.sleep(0.6)
+        page = windows.Eyes().read()
+        return next((e.value.replace("\r", "\n") for e in page.items.values() if "Text Editor" in e.name or e.role == "document"), "?")
+    windows.switch_to("Notepad")
+    before = note()
+    updraft.ask("type second line")
+    after = note()
+    check("typing keeps what was there", "hello from Updraft" in after and "second line" in after, repr(after))
+    windows.switch_to("Target")
+    time.sleep(0.5)
+    windows.switch_to("Notepad")
+    updraft.ask("add the words third line to the end of the note")
+    after = note()
+    check("so does the model", "hello from Updraft" in after and "third line" in after, repr(after))
+    updraft.ask("select all")
+    updraft.ask("copy that")
+    updraft.ask("press backspace")
+    check("shortcuts reach the program", note().strip() == "", repr(note()))
+    updraft.ask("undo that")
+    check("undo brings it back", "hello from Updraft" in note(), repr(note()))
+    updraft.ask("open the Format menu")
+    time.sleep(0.8)
+    page = look("Format menu")
+    check("reads an open menu", any("word wrap" in n.lower() for n in page.items))
+    updraft.ask("press escape")
+    updraft.ask("press escape")
+    updraft.ask("close Notepad")
+    time.sleep(1.5)
+    page = look("closing with unsaved work")
+    check("is asked about unsaved work", any("save" in n.lower() for n in page.items))
+    updraft.ask("cancel")
+    time.sleep(0.5)
+    windows.switch_to("Notepad")
+    time.sleep(0.5)
+    updraft.ask("click cancel")
+    check("and nothing was lost", "hello from Updraft" in note())
+
+    updraft.ask("open my downloads")
+    time.sleep(2)
+    page = look("downloads")
+    check("opens a folder", "downloads" in page.title.lower(), page.title)
+    updraft.ask("close this window")
+    time.sleep(1)
+    check("closes it", "downloads" not in windows.front()[1].lower(), windows.front()[1])
+    updraft.ask("search the web for tallest building")
+    time.sleep(6)
+    check("searches the web", "tallest building" in look("web search").text.lower())
+    updraft.ask("open Paint")
+    time.sleep(3)
+    page = look("Paint")
+    check("opens Paint", "paint" in page.title.lower(), page.title)
+    updraft.ask("close Paint")
+    time.sleep(1.5)
+    check("closes a program by name", "paint" not in windows.front()[1].lower(), windows.front()[1])
+    updraft.ask("open Flibbertigibbet")
+    said = [d["action"].text for k, d in updraft.events if k == "say"]
+    check("says so when there is no such program", said and "Flibbertigibbet" in " ".join(said), said)
+    windows.switch_to("Target")
+    time.sleep(0.5)
+    shot("9-everyday")
+
+
 def voice_checks(updraft):
     """Windows' own voices speak to Updraft, through everything but the microphone itself."""
     import wave
@@ -294,6 +360,7 @@ def main():
         time.sleep(4)
         shot("8-link")
         check("follows a link", "iana.org/domains" in look("after the link").text.lower())
+        everyday(updraft)
         voice_checks(updraft)
         updraft.engine.quit()
     finally:

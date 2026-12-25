@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .actions import Action, LineReader
 from .brains import HttpBrain
 from .control import UserTookOver
+from .instant import instant
 from .prompt_text import SYSTEM, grammar, messages
 from .reader import TYPES_IN, Page, find
 from .session import Declined, Replan, Session
@@ -26,11 +27,27 @@ PLAIN = re.compile(r"^(?:please )?(press|click|click on|hit|tap|push|open|choose
 
 
 LAUNCH = re.compile(r"^(?:please )?(?:open|start|launch|run|switch to|go to|bring up) (?:up )?(?:the |my )?(.+?)[.!]?$", re.I)
+CLOSE = re.compile(r"^(?:please )?(?:close|exit|quit)(?: (?:this|the|that|it))?(?: (?:window|app|program))?[.!]?$", re.I)
+CLOSE_NAMED = re.compile(r"^(?:please )?(?:close|exit|quit) (?:the |my )?(.+?)[.!]?$", re.I)
+HALT = re.compile(r"^(?:please )?(?:stop|cancel|abort)(?: (?:it|that|everything|now))?[.!]?$", re.I)
 KEYS = re.compile(r"\b(ctrl|control|alt|shift|win|enter|return|esc|escape|tab|space|key|arrow|shortcut|f\d+)\b", re.I)
 
 
+def is_writing(box) -> bool:
+    """A page of somebody's words, as in Notepad, rather than a box for one line. Windows calls both "edit"."""
+    return box.role == "document" or box.box[3] - box.box[1] > 60 or "\n" in box.value or "\r" in box.value or len(box.value) > 200
+
+
+def told(did: list[str]) -> str:
+    """The last thing done, as one would say it."""
+    if not did:
+        return "Done."
+    first, _, rest = did[-1].partition(" ")
+    return f"{ {'click': 'Clicked', 'type': 'Typed', 'open': 'Opened', 'press': 'Pressed'}.get(first, first.capitalize()) } {rest}".strip() + "."
+
+
 class TextSession(Session):
-    """`eyes` has read() -> Page, reachable(x, y), knows(name), knows_now(name) and open(name) -> str (a note, or '')."""
+    """`eyes` has read() -> Page, reachable(x, y), ours(x, y), is_open(name, title=None), knows(name), knows_now(name) and open(name) -> str (a note, or '')."""
 
     def __init__(self, cfg, screen, hands, emit, eyes, brain=None):
         super().__init__(cfg, screen, hands, emit, brain or HttpBrain(cfg))
@@ -44,10 +61,14 @@ class TextSession(Session):
         self.waiting: list[str] = []            # steps still to come
         self.page: Page | None = None           # the window as last read
         self._ahead: asyncio.Future | None = None
+        self._read_at = 0.0
+        self._closing = False                   # bringing a window forward in order to close it
 
     def submit(self, text: str):
         """Typed, or a whole phrase. Said while something is going on, it comes next."""
         text = text.strip()
+        if HALT.match(text):
+            return self.stop()
         if instead := correction(text):
             self.waiting.clear()
             if self.busy:
@@ -68,7 +89,7 @@ class TextSession(Session):
         if not self.waiting:
             return False
         self.request = self.waiting.pop(0)
-        self._before, self._stuck, self._did, self._turns = None, 0, [], 0
+        self._before, self._stuck, self._did, self._turns, self._closing = None, 0, [], 0, False
         self.busy = True
         self._wake.set()
         return True
@@ -130,20 +151,31 @@ class TextSession(Session):
         self._over = False
         if self._turns > self.cfg.max_turns:
             return self._give_up(f"I stopped after {self.cfg.max_turns} steps. Tell me to keep going.")
-        await self.runner.user_idle()
+        # Having just typed the request is no reason to hold back; having taken the mouse is.
+        await self.runner.user_idle(*([0.3] if self._turns == 1 else []))
         self.hands.arm()
         if self._ahead:
             self._ahead.cancel()
-        self.page = page = await asyncio.get_running_loop().run_in_executor(self.thread, self.eyes.read)
+        if hasattr(self.screen, "measure"):
+            self.screen.measure()           # monitors come and go
+        page = await self._read()
         seen = self.screen.look()
         if not page.items and page.title:
             page.text += "\n(This program does not say what it shows. Only open, key and done will work.)"
 
-        if self._turns == 1 and not self._did and (plain := await self._plain(page)):
-            # Named outright, and available: no need to think about it.
+        if not self._did and not self._stuck and (known := await self._plain(page)):
+            # Plain as day: no need to think about it.
+            todo, saying = known
             try:
-                await self._do(plain, page, seen)
-                return self._finish(f"Done: {self._did[-1]}.")
+                for obj in todo:
+                    await self._do({**obj, "known": True}, page, seen)
+                    if self._over:
+                        return
+                if self._closing:           # its window is in front now; closing it is a step of its own
+                    self._closing = False
+                    self.waiting.insert(0, "close this window")
+                    saying = ""
+                return self._finish(saying or told(self._did[-1:]))
             except Declined:
                 return self._give_up("Okay, I left that alone.")
             except UserTookOver:
@@ -167,7 +199,7 @@ class TextSession(Session):
                 queue.put_nowait(e)
 
         reading = asyncio.create_task(read())
-        acted, last = False, time.monotonic()
+        acted = False
         try:
             while (obj := await queue.get()) is not None:
                 if isinstance(obj, json.JSONDecodeError):
@@ -179,7 +211,7 @@ class TextSession(Session):
                 if obj.get("a") == "say":
                     continue            # a server without grammar support chatting; nothing to run
                 go_on = await self._do(obj, page, seen)
-                acted, last = True, time.monotonic()
+                acted = True
                 if self._over:
                     return
                 if not go_on:
@@ -199,24 +231,50 @@ class TextSession(Session):
             reading.cancel()
         if not acted and not self._stuck:
             return self._give_up("I could not work out what to do here. Try saying it another way.")
-        await self.runner.settle(last)
+        await self._settle()
 
-    async def _plain(self, page: Page) -> dict | None:
-        if (m := PLAIN.match(self.request)) and (label := find(page, m[2], exact=True)):
+    async def _read(self) -> Page:
+        self.page = await asyncio.get_running_loop().run_in_executor(self.thread, self.eyes.read)
+        self._read_at = time.monotonic()
+        return self.page
+
+    async def _plain(self, page: Page) -> tuple[list[dict], str] | None:
+        """What to do, when that needs no model: the thing is named outright, or everybody knows how it is done."""
+        said = self.request
+        if CLOSE.match(said):
+            return self._close(page)
+        if (m := PLAIN.match(said)) and (label := find(page, m[2], exact=True)):
             twice = m[1].lower() == "open" and page.items[label].role == "listitem"
-            return {"a": "click", "on": label, **({"count": 2} if twice else {})}
-        if (m := LAUNCH.match(self.request)) and len(m[1]) < 40 and await self.eyes.knows(m[1]):
-            return {"a": "open", "name": m[1]}
+            return [{"a": "click", "on": label, **({"count": 2} if twice else {})}], ""
+        if label := find(page, said.strip(" .!"), exact=True):
+            return [{"a": "click", "on": label}], ""        # just the name of a button
+        if known := instant(said, page):
+            return known
+        if m := CLOSE_NAMED.match(said):
+            if self.eyes.is_open(m[1], page.title):
+                return self._close(page)
+            if self.eyes.is_open(m[1]):
+                self._closing = True
+                return [{"a": "open", "name": m[1]}], ""
+        if (m := LAUNCH.match(said)) and len(m[1]) < 40 and await self.eyes.knows(m[1]):
+            return [{"a": "open", "name": m[1]}], ""
         return None
+
+    @staticmethod
+    def _close(page: Page) -> tuple[list[dict], str]:
+        # The one in the title bar is the highest, furthest to the right.
+        ways = [(e.box[1], -e.box[2], n) for n, e in page.items.items() if e.role == "button" and e.name.lower().split(" ")[0] == "close"
+                and "tab" not in e.name.lower()]
+        return ([{"a": "click", "on": min(ways)[2]}] if ways else [{"a": "key", "keys": "alt+f4"}]), "Closed it"
 
     def failed(self):
         self.waiting.clear()
 
     def _finish(self, text: str):
         self.busy, self._over = False, True
-        if self.waiting and not text.startswith("Done:"):
+        if self.waiting:
             self.emit("step", text=text)        # shown, but only the end of a chain is worth saying aloud
-        elif not self.waiting:
+        else:
             self.emit("say", action=Action("say", {"text": text}))
         self._next()
 
@@ -238,17 +296,17 @@ class TextSession(Session):
         # again is only right when the request calls for it.
         this = json.dumps(obj, sort_keys=True)
         if self._before and self._before[0] == this and (self._before[1] == page.text or not REPEATS.search(self.request)):
-            self._finish(f"Done: {self._did[-1]}." if self._did else "Done.")
+            self._finish(told(self._did))
             return False
 
         if kind == "click":
             label = obj.get("on", "")
             if label not in page.items:
                 raise Replan(f"there is no “{label}” here")
-            action = self._aim(page, label, obj.get("count", 1))
+            action = await self._aim(page, label, obj.get("count", 1))
             await self._run(action, seen)
         elif kind == "type":
-            text, label = str(obj.get("text", "")), obj.get("in")
+            text, label, at = str(obj.get("text", "")), obj.get("in"), obj.get("at")
             enter, text = text.endswith("\n"), text.rstrip("\n") if label else text
             if label:
                 box = page.items.get(label)
@@ -257,11 +315,12 @@ class TextSession(Session):
                 if box.value.strip() == text.strip() and not enter:
                     self._finish(f"“{label}” already says that.")
                     return False
-                await self._run(self._aim(page, label), seen)
-                # Never wipe out a whole document: add to its end.
-                await self._run(Action("key", {"keys": "ctrl+end" if box.role == "document" else "ctrl+a"}), seen)
+                await self._run(await self._aim(page, label), seen)
+                # Never wipe out somebody's writing: in anything larger than one line, add to the end.
+                await self._run(Action("key", {"keys": "ctrl+end" if is_writing(box) else "ctrl+a"}), seen)
                 if enter:
                     text += "\n"
+            label = label or at
             self._composing = bool(label and SENDS.search(label))
             risk = "pressing Enter here sends it" if enter and self._composing else ""
             await self._run(Action("type", {"text": text}, risk), seen)
@@ -271,7 +330,7 @@ class TextSession(Session):
             return True
         elif kind == "key":
             keys = str(obj.get("keys", ""))
-            if (m := PLAIN.match(self.request)) and m[1].lower() != "open" and not KEYS.search(self.request):
+            if not obj.get("known") and (m := PLAIN.match(self.request)) and m[1].lower() != "open" and not KEYS.search(self.request):
                 raise Replan(f"“{m[2]}” is not in this window")       # not a cue to make up a shortcut
             action = Action("key", {"keys": keys}, "this may send your message" if self._composing and "enter" in keys.lower() else "")
             if note := await self._run(action, seen):
@@ -305,14 +364,35 @@ class TextSession(Session):
         m = self.screen.monitor
         return (y - m["top"]) / m["height"]
 
-    def _aim(self, page: Page, label: str, count=1) -> Action:
-        x, y = page.items[label].center
+    async def _aim(self, page: Page, label: str, count=1) -> Action:
+        element = page.items[label]
+        if time.monotonic() - self._read_at > 0.5:
+            # The model took its time, and windows move. Look where the thing is now.
+            now = await self._read()
+            if now.title != page.title or label not in now.items:
+                raise Replan(f"the window changed, and “{label}” is no longer where it was")
+            element = now.items[label]
+        x, y = element.center
         fx, fy = self._x(x), self._y(y)
         if not (0 <= fx <= 1 and 0 <= fy <= 1):
-            raise Replan(f"“{label}” is on another monitor, which I cannot use")
+            raise Replan(f"“{label}” is off the screen")
+        if not self.eyes.reachable(x, y) and self.eyes.ours(x, y):
+            self.emit("dodge")              # our own bar is in the way: it moves over
+            await asyncio.sleep(0.45)
         if not self.eyes.reachable(x, y):
             raise Replan(f"“{label}” is covered by another window")
-        return Action("click", {"x": fx, "y": fy, "on": label, "count": count})
+        return Action("click", {"x": fx, "y": fy, "on": label, "count": count, "role": element.role})
+
+    async def _settle(self):
+        """Give the window a moment to respond, and longer only while it is still changing."""
+        await asyncio.sleep(0.25)
+        before = await self._read()
+        for _ in range(4):
+            await asyncio.sleep(0.15)
+            now = await self._read()
+            if now.text == before.text:
+                return
+            before = now
 
     @staticmethod
     def _area(page: Page):

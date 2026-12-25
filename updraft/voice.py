@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import os
 import queue
 import re
@@ -16,6 +17,8 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
+
+log = logging.getLogger("updraft")
 
 # Kroko ASR community model by Banafo, CC BY-SA. Of 192 commands in 8 voices it got 169 exactly right,
 # against 111 for the model used up to version 0.3, which was also five times the size.
@@ -289,11 +292,16 @@ class Mic:
         threading.Thread(target=self._pump, name="mic", daemon=True).start()
 
     def _pump(self):
-        while True:
-            self.sink(self.q.get())
+        while (sound := self.q.get()) is not None:
+            try:
+                self.sink(sound)
+            except Exception:
+                log.exception("listening")          # one odd phrase must not make it deaf
 
     def close(self):
+        self.on = False
         self.input.close()
+        self.q.put(None)            # lets go of the recogniser and its memory
 
 
 class Speaker:

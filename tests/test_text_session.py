@@ -25,16 +25,26 @@ class Eyes:
 
     def __init__(self, desk):
         self.desk, self.opened, self.extra, self.covered = desk, [], [], False
+        self.focus = ""
+        self.moved = 0
 
     def read(self):
         x, y = self.desk.origin
         at = lambda l, t, r, b: (x + l, y + t, x + r, y + b)
-        return lay_out("Target", [Element("edit", "Message", at(50, 50, 450, 90), self.desk.state["text"]),
-                                  Element("button", "Apply", at(50, 120, 170, 160)),
+        return lay_out("Target", [Element("edit", "Message", at(50, 50, 450, 90), self.desk.state["text"], self.focus),
+                                  Element("button", "Apply", at(50 + self.moved, 120, 170 + self.moved, 160)),
                                   Element("button", "Send", at(200, 120, 320, 160)), *self.extra])
 
     def reachable(self, x, y):
+        if self.covered == "bar" and self.desk.seen("dodge"):
+            return True
         return not self.covered
+
+    def ours(self, x, y):
+        return self.covered == "bar"
+
+    def is_open(self, name, title=None):
+        return name.lower() in (title or "").lower()
 
     async def knows(self, name):
         return name == "Paint"
@@ -57,8 +67,9 @@ class Model:
         self.asked.append(history[-1]["text"])
         assert "grammar" in extra
         for line in (self.turns.pop(0) if self.turns else [J("done", text="end")]):
-            await asyncio.sleep(0)
-            yield line
+            await asyncio.sleep(line if isinstance(line, float) else 0)
+            if isinstance(line, str):
+                yield line
 
     async def close(self):
         pass
@@ -111,7 +122,7 @@ def test_does_not_do_the_same_thing_twice_unless_asked(desk):
     d = desk(*turns)
     d.engine.submit("make it apply")
     d.finish()
-    assert d.state["clicks"] == ["Apply"] and said(d) == ["Done: click “Apply”."]
+    assert d.state["clicks"] == ["Apply"] and said(d) == ["Clicked “Apply”."]
 
 
 def test_names_from_windows_decide_what_needs_approval(desk):
@@ -161,7 +172,7 @@ def test_a_named_button_needs_no_model(desk):
     d = desk()
     d.engine.submit("Press the Apply button")
     d.finish()
-    assert d.state["clicks"] == ["Apply"] and d.model.asked == [] and said(d) == ["Done: click “Apply”."]
+    assert d.state["clicks"] == ["Apply"] and d.model.asked == [] and said(d) == ["Clicked “Apply”."]
 
 
 def test_a_named_send_button_still_needs_approval(desk):
@@ -200,7 +211,7 @@ def test_steps_run_in_order(desk):
     d.engine.submit("open Paint and type hi, then press Apply")
     d.finish()
     assert d.eyes.opened == ["Paint"] and (d.state["text"], d.state["clicks"]) == ("hi", ["Apply"])
-    assert said(d) == ["Done: click “Apply”."]          # only the end is announced
+    assert said(d) == ["Clicked “Apply”."]          # only the end is announced
     assert all(a.rsplit("User: ")[-1].startswith("type hi") for a in d.model.asked)
 
 
@@ -247,3 +258,70 @@ def test_knows_a_whole_command_when_it_hears_one(desk):
     whole = d.engine.session.complete
     assert whole("press apply") and whole("Open Paint") and whole("write hi and then press Apply")
     assert not whole("press") and not whole("open") and not whole("type hello") and not whole("press the")
+
+
+def test_its_own_bar_moves_out_of_the_way(desk):
+    d = desk()
+    d.eyes.covered = "bar"
+    d.engine.submit("press Apply")
+    d.finish()
+    assert d.seen("dodge") and d.state["clicks"] == ["Apply"]
+
+
+def test_never_replaces_a_page_of_writing(desk):
+    from updraft.text_session import is_writing
+    assert is_writing(Element("edit", "Text Editor", (0, 0, 500, 400), "my novel"))
+    assert is_writing(Element("edit", "Notes", (0, 0, 500, 30), "one\ntwo")) and is_writing(Element("document", "Page 1", (0, 0, 9, 9)))
+    assert not is_writing(Element("edit", "Search", (0, 0, 500, 32), "old words"))
+
+
+def test_types_where_the_cursor_is_without_replacing(desk):
+    d = desk([J("type", **{"in": "Message"}, text="one ")], [J("done", text="ok")])
+    d.engine.submit("put one in the box")
+    d.finish()
+    d.eyes.focus = "focused"
+    d.engine.submit("type two, three")
+    d.until(lambda: d.state["text"] == "one two, three")
+    d.finish()
+    assert said(d)[-1] == "Typed “two, three”" and len(d.model.asked) == 2
+
+
+def test_everyday_commands_use_no_model(desk):
+    d = desk()
+    d.eyes.focus = "focused"
+    human("mousemove", 200, 70, "click", 1)
+    for request, text in (("type hello", "hello"), ("select all", "hello"), ("press backspace", ""), ("undo that please", "hello")):
+        d.events.clear()
+        d.engine.submit(request)
+        d.finish()
+        assert d.state["text"] == text, (request, d.events, d.lines[-4:])
+    assert d.model.asked == []
+
+
+def test_typing_stop_stops(desk):
+    d = desk([J("type", **{"in": "Message"}, text="a" * 400)])
+    d.engine.submit("fill it up")
+    d.until(lambda: len(d.state["text"]) > 20)
+    d.engine.submit("stop")
+    d.until(lambda: d.seen("stopped"))
+
+
+def test_looks_again_before_a_late_click(desk):
+    d = desk([1.2, J("click", on="Apply")], [J("done", text="ok")])
+
+    def move():
+        d.eyes.moved = 2000         # by the time the model answers, the button has gone elsewhere
+    import threading
+    threading.Timer(0.8, move).start()
+    d.engine.submit("make it so")
+    d.finish()
+    assert d.state["clicks"] == []
+
+
+def test_a_nudged_mouse_is_not_taking_over(desk):
+    d = desk([J("type", **{"in": "Message"}, text="a" * 200)], [J("done", text="ok")])
+    d.engine.submit("fill it up")
+    d.until(lambda: len(d.state["text"]) > 20)
+    human("mousemove_relative", 3, 2)
+    d.finish()
+    assert len(d.state["text"]) == 200 and not d.seen("yield")

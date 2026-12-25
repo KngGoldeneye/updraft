@@ -392,6 +392,12 @@ class Bar(QWidget):
         room = self._where.availableGeometry()
         self.move(self.x(), max(room.top(), min(bottom, room.bottom() - 4) - self.height() + 1))
 
+    def dodge(self):
+        """Out of the way of something underneath: to the other end of the screen."""
+        room = self._where.availableGeometry()
+        low = self.geometry().center().y() > room.center().y()
+        self.move(self.x(), room.top() + 4 if low else room.bottom() - self.height() - 4)
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)

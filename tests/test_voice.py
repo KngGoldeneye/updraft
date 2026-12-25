@@ -96,10 +96,10 @@ def test_answers_only_count_after_the_question(engine):
 
 
 def test_replies_are_spoken_only_while_listening(engine):
-    engine.reply("Done: click “Apply”.")
+    engine.reply("Clicked “Apply”.")
     engine.mic.on = False
     engine.reply("Hello")
-    assert engine.did == [("say", "Done.")]
+    assert engine.did == [("say", "Clicked “Apply”.")]
 
 
 def test_finished_steps_start_while_the_next_is_being_said(engine):

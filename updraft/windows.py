@@ -17,6 +17,7 @@ import webbrowser
 from ctypes import POINTER, byref, c_int, c_void_p, wintypes
 from pathlib import Path
 
+from .names import WEB, _plain_name, choose_program, folder, matching, web_address
 from .reader import Element, Page, lay_out
 
 log = logging.getLogger("updraft")
@@ -156,6 +157,8 @@ class Reader:
             return Element("text", f"{name} (not available)", box) if name else None
         state = ("on" if toggled == 1 else "off") if toggled in (0, 1) and role in ("checkbox", "button") else \
             "selected" if self._prop(raw, SELECTED) else ""
+        if role in ("edit", "document", "combobox") and self._prop(raw, FOCUS):
+            state = "focused"
         return Element(role, name, box, value, state)
 
 
@@ -247,11 +250,10 @@ def bring_forward(hwnd):
 
 
 def switch_to(name: str) -> bool:
-    want = name.lower().strip()
-    hits = [h for h, t in windows() if want and want in t.lower()]
-    if hits:
-        bring_forward(hits[0])
-    return bool(hits)
+    found = matching(name, windows())
+    if found:
+        bring_forward(found)
+    return bool(found)
 
 
 LIST_PROGRAMS = """[Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -272,27 +274,6 @@ def programs() -> dict[str, str]:
     return found
 
 
-def choose_program(name: str, all_of_them: dict[str, str]) -> str:
-    want = re.sub(r"^(the|my) | (app|program|browser)$", "", name.lower().strip())
-    names = sorted(all_of_them, key=len)        # "Word" before "WordPad"
-    for test in (lambda n: n == want, lambda n: n.startswith(want), lambda n: want in n, lambda n: len(n) > 3 and n in want):
-        for n in names:
-            if want and test(n.lower()):
-                return n
-    return ""
-
-
-WEB = re.compile(r"^(https?://)?([\w-]+\.)+[a-z]{2,}(/\S*)?$", re.I)
-
-
-def web_address(name: str) -> str:
-    """The address, if this names a website; never any other kind of link or file."""
-    name = name.strip()
-    if not WEB.match(name) or re.search(r"\.(exe|bat|cmd|msi|ps1|vbs|js|scr|lnk|txt|docx?|xlsx?|pdf|png|jpe?g)$", name, re.I):
-        return ""
-    return name if name.lower().startswith("http") else "https://" + name
-
-
 def physical_cores() -> int:
     try:
         out = subprocess.run(["wmic", "cpu", "get", "NumberOfCores", "/value"], capture_output=True, text=True,
@@ -302,6 +283,35 @@ def physical_cores() -> int:
     except (OSError, subprocess.SubprocessError):
         pass
     return max(1, (os.cpu_count() or 2) // 2)
+
+
+class Desktop:
+    """All the monitors together. Reading windows as text needs no pictures of them, so none are taken."""
+
+    mask = None
+    changed_at = 0.0
+
+    def __init__(self):
+        self.measure()
+
+    def measure(self):
+        left, top, width, height = (user32.GetSystemMetrics(n) for n in (76, 77, 78, 79))
+        self.monitor = {"left": left, "top": top, "width": width, "height": height}
+
+    def start(self):
+        return self
+
+    def stop(self):
+        pass
+
+    def look(self):
+        return None
+
+    def moved_under(self, seen, fx, fy) -> bool:
+        return False
+
+    def contains_mask(self, fx, fy) -> bool:
+        return False
 
 
 class Eyes:
@@ -327,51 +337,75 @@ class Eyes:
         if user32.GetForegroundWindow() not in (self.hwnd, *self.menus):
             bring_forward(self.hwnd)        # Start, the taskbar or our own bar had the keyboard
             time.sleep(0.25)
-        for attempt in range(5):
+        before = -1
+        for attempt in range(6):
+            choices = []
             try:
                 # An open menu covers what is behind it, so only the menu can be used.
                 choices = [e for m in self.menus for e in self.reader.window(m)]
                 if len(choices) < 2:
                     choices = self.reader.window(self.hwnd)
-                if len(choices) > 4 or attempt == 4:
-                    return lay_out(title, choices, others)
             except OSError:             # it closed while being read
-                if attempt == 4:
+                if attempt == 5:
                     raise
                 self.hwnd, title, self.menus, others = front()
-            time.sleep(0.4)             # browsers start describing a page only once somebody asks
+                continue
+            # Browsers start describing a page only once somebody asks, so look again at a nearly empty
+            # window. A small dialog says the same twice, and that is that.
+            if len(choices) > 4 or (len(choices) == before and (choices or attempt > 2)):
+                break
+            before = len(choices)
+            time.sleep(0.15 if choices else 0.4)
+        return lay_out(title, choices, others)
+
+    def on_top(self, x: float, y: float) -> int:
+        return user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2) or 0
 
     def reachable(self, x: float, y: float) -> bool:
         """Whether a click here would land in the window that was read, not in something on top of it."""
-        top = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
+        top = self.on_top(x, y)
         return top in (self.hwnd, *self.menus) or _owner(top) == _owner(self.hwnd)
+
+    def ours(self, x: float, y: float) -> bool:
+        """Whether it is Updraft's own bar that is in the way."""
+        return _owner(self.on_top(x, y)) == os.getpid()
+
+    def is_open(self, name: str, title: str | None = None) -> bool:
+        return bool(matching(name, windows() if title is None else [(1, title)]))
 
     async def knows(self, name: str) -> bool:
         """Whether `open` would find this: a window, a website or an installed program."""
-        if web_address(name) or any(name.lower().strip() in t.lower() for _, t in windows()):
+        if web_address(name) or folder(name) or matching(name, windows()):
             return True
         await asyncio.to_thread(self._listing.join, 20)
         return bool(choose_program(name, self._programs or {}))
 
     def knows_now(self, name: str) -> bool:
         """The same, exactly by name and without waiting for the list of programs."""
-        want = name.lower().strip(" .")
-        return bool(web_address(want)) or want in (n.lower() for n in self._programs or {})
+        want = _plain_name(name)
+        return bool(web_address(want) or folder(want)) or want in (n.lower() for n in self._programs or {})
 
     async def open(self, name: str) -> str:
         if not name:
             return "nothing to open"
         before = dict(windows())
-        if switch_to(name):
+        exact = name.lower().startswith("http")
+        if not exact and not folder(name) and switch_to(name):
             return ""
-        if address := web_address(name):
-            webbrowser.open(address)
-        else:
-            await asyncio.to_thread(self._listing.join, 20)
-            found = choose_program(name, self._programs or {})
-            if not found:
+        await asyncio.to_thread(self._listing.join, 20)
+        found = "" if exact else choose_program(name, self._programs or {})
+        try:
+            if place := folder(name):
+                os.startfile(place)
+            elif found and not WEB.match(name.strip()):
+                os.startfile("shell:AppsFolder\\" + self._programs[found])
+            elif address := web_address(name):
+                name = address
+                webbrowser.open(address)
+            else:
                 return f"there is no program called “{name}” on this computer"
-            os.startfile("shell:AppsFolder\\" + self._programs[found])
+        except OSError as e:
+            return f"Windows could not open {name}: {e.strerror or e}"
         for _ in range(100):                # wait for its window, up to ten seconds
             await asyncio.sleep(0.1)
             # A new window, or one that now says something else, such as a browser with a new tab.
